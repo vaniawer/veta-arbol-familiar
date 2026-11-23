@@ -1,4 +1,9 @@
 __pycache__/
 *.pyc
+.env
 data/familia_estado.json
 data/familia_estado.json.tmp
+data/trees_index.json
+data/tree_*.json
+data/*.tmp
+public/uploads/

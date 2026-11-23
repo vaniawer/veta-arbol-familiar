@@ -96,7 +96,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 9. Visor de fotos en tamaño completo con zoom, edición/sugerencias y descarga original (solo Google)
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:**
   - Verificar e implementar un visor modal (*lightbox*) para ver las fotografías cargadas en tamaño completo y hacer zoom (pellizco táctil o botones `+`/`−`).
   - Agregar en cada foto una opción de **"Añadir/modificar información"** disponible tanto para editores (edición directa) como para lectores (se envía automáticamente como **Sugerencia de lector**).
@@ -108,7 +108,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 10. Soporte de documentos (PDF, Word, Google Docs, LibreOffice/ODT) para OCR y enlace externo
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:**
   - Ampliar los formatos aceptados para carga y procesamiento (opcional) con OCR, sumando a las imágenes: **PDF** (`.pdf`), **MS Word** (`.doc`, `.docx`), **LibreOffice/OpenOffice** (`.odt`) y exportaciones/enlaces de **Google Docs**.
   - Evaluar e implementar un modo para **enlazar un documento desde una fuente externa** (por ejemplo, un enlace de Google Docs) directamente en la ficha o carta del familiar.
@@ -119,7 +119,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 11. Ir al pariente o zona del mapa directamente desde la bandeja de sugerencias
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Cada entrada en la bandeja de **Sugerencias de Lectores** debe incluir un botón o acceso rápido (ej. `🎯 Ir al familiar` / `🗺️ Ver en el mapa`) que cierre el modal y lleve la cámara (o el modo *Familiar Foco*) directamente al pariente o zona del lienzo donde se sugirió la modificación.
 - **Archivos involucrados:**
   - `public/app.js` (`renderCommentsInbox()`, `flyToMember()`, `renderFocusView()`)
@@ -127,7 +127,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 12. Registro obligatorio en historial de decisiones de co-editores sobre sugerencias
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Evitar que los co-editores puedan marcar sugerencias como aprobadas o eliminarlas sin dejar rastro para el propietario del árbol. Todas las decisiones que toman los **co-editores** (aprobar, resolver o descartar sugerencias) deben quedar registradas en el historial de modificaciones; las acciones del **propietario** no requieren registrarse en esa auditoría.
 - **Archivos involucrados:**
   - `server.py` (`/api/family/comments/resolve` registrando `add_history_entry` cuando el actor sea `Co-editor`)
@@ -136,7 +136,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 13. Pasar automáticamente la nupcia anterior a "Ex-pareja" al agregar una (n+1) nupcia
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Al agregar una `(n+1)` nupcia con estado actual (`♥`) a un familiar que ya tenía una pareja actual previa, la nupcia anterior debe pasar automáticamente a estado **"Ex-pareja" (`♡`)**, de modo que un mismo pariente no figure "casado" con varias personas simultáneamente, manteniendo su línea conectada con la última nupcia.
 - **Archivos involucrados:**
   - `server.py` (`sync_member_into_tree()`)
@@ -145,7 +145,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 14. Validar que no se agreguen parientes con fecha de nacimiento futura
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Impedir crear o guardar un familiar cuya fecha (o año) de nacimiento sea posterior a la fecha actual del sistema, tanto en el selector de calendario como en el ingreso manual de año/texto.
 - **Archivos involucrados:**
   - `public/app.js` (`setupMemberModal()`, `setupDatePickers()`)
@@ -154,14 +154,65 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 15. Mostrar advertencias de campos vacíos o incompletos en versión móvil
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** En la versión móvil actualmente no se visualizan con claridad las advertencias cuando se dejan campos obligatorios vacíos o incompletos al enviar formularios. Reemplazar/complementar la validación nativa oculta del navegador con mensajes visibles en pantalla y desplazamiento automático al campo faltante.
 - **Archivos involucrados:**
   - `public/app.js`, `public/styles.css`, `public/index.html`
 
 ---
 
-## 16. Vencimiento temporal de códigos de acceso sin cuenta de Google (máximo 30 días)
+## 16. Mostrar la edad de cada pariente en la tarjeta
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Debe figurar la edad de cada pariente en su tarjeta (calculada según su fecha/año de nacimiento y, si corresponde, su fecha/año de fallecimiento o la fecha actual).
+- **Archivos involucrados:**
+  - `public/app.js` (`renderNodes()`, `renderFocusView()`, `renderCompactListView()`)
+  - `public/styles.css`
+
+---
+
+## 17. Corregir desplazamiento (pan/scroll) en el zoom de fotos para alcanzar todos los bordes
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Al ampliar una fotografía en el visor (*lightbox*), el recorte/centrado con `flexbox` + `transform: scale()` impide hacer scroll hasta el borde superior y, en algunos casos, tampoco permite alcanzar el borde izquierdo de la imagen ampliada.
+- **Causa probable / pista técnica:**
+  - `.lightbox-stage` usa `display: flex; align-items: center; justify-content: center;` junto con `transform: scale(...)` y `transform-origin: center center;`, lo que hace que el área ampliada hacia arriba y la izquierda quede fuera del rango alcanzable del scroll.
+- **Archivos involucrados:**
+  - `public/styles.css` (`.lightbox-stage`, `.lightbox-media-wrap`)
+  - `public/app.js` (`updateLightboxZoom()`, `setupPhotoLightbox()`)
+
+---
+
+## 18. Permitir borrar contenidos multimedia (cartas con o sin OCR, fotos, videos y audios) con decisión final del propietario del Drive
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Actualmente no es posible eliminar cartas (hayan pasado o no por OCR) ni otros contenidos cargados (**fotografías, videos, audios de biografía o de cartas**) desde la ficha del familiar. Incorporar la opción de borrado de todos estos contenidos reutilizando el flujo de validación: los **co-editores** pueden proponer/solicitar la eliminación indicando un motivo, pero únicamente el **propietario del Drive** tiene la decisión final para aprobar y ejecutar el borrado definitivo (o eliminar directamente).
+- **Archivos involucrados:**
+  - `server.py` (extender `pendingApprovals` / `/api/family/resolve-approval` y unificar borrado de contenidos multimedia)
+  - `public/app.js` (`renderMemberLetters()`, `renderMemberPhotos()`, `renderMemberVideos()`, `renderMemberBioAudio()`, `renderApprovalsModalContent()`, `resolveApprovalRequest()`)
+
+---
+
+## 19. Reorganizar barras en móvil con segundo menú lateral exclusivo para vistas
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** En teléfonos, las opciones de alternar vistas (`🗺️ Mapa` / `👤 Foco` / `📋 Lista`), dejar comentarios/sugerencias, agregar parientes y subir material se ven comprimidas o desbordadas en la barra superior.
+- **Diseño propuesto:**
+  - Crear un **segundo menú lateral (cajón rápido)** dedicado exclusivamente al selector de vistas (y controles de visualización/zoom del mapa) accesible desde un único botón compacto en la barra.
+  - Ubicar dentro del **menú principal** (hamburguesa `☰`) los accesos para **dejar comentarios/sugerencias**, **agregar pariente** y **subir material**, liberando la barra superior en pantallas móviles.
+- **Archivos involucrados:**
+  - `public/index.html`, `public/styles.css`, `public/app.js`
+
+---
+
+## 20. Vincular diferentes árboles familiares para distintas familias
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Incorporar un mecanismo para administrar y **vincular múltiples árboles familiares** pertenecientes a distintas familias (por ejemplo, conectar la rama de un cónyuge o pariente político con el árbol independiente de su propia familia, permitiendo navegar entre árboles vinculados o alternar de árbol manteniendo permisos y propietarios separados).
+- **Aspectos a definir al planificar:**
+  - Modelo multi-árbol (selector de árbol / archivos o colecciones separadas por familia + enlaces cruzados entre nodos puente de dos árboles distintos).
+  - Control de permisos y privacidad entre árboles vinculados (qué datos ve un usuario al saltar a un árbol emparentado).
+- **Archivos involucrados:**
+  - `server.py`, `data/`, `public/index.html`, `public/app.js`
+
+---
+
+## 21. Vencimiento temporal de códigos de acceso sin cuenta de Google (máximo 30 días)
 - **Estado:** `[ ] Pendiente`
 - **Descripción:** Establecer que todos los códigos de acceso / PIN familiares generados para ingresar sin cuenta de Google sean temporales, con una vigencia máxima de **30 días** desde su emisión. Permitir configurar la duración (con tope de 30 días), mostrar la fecha de vencimiento en el panel de administración y rechazar el acceso (tanto en el ingreso como en sesiones activas) una vez vencido el código.
 - **Archivos involucrados:**

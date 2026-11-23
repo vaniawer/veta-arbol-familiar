@@ -9,18 +9,24 @@ import base64
 import copy
 import io
 import json
+import mimetypes
 import os
 import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
-from datetime import datetime
+import xml.etree.ElementTree as ET
+import zipfile
+from datetime import date, datetime
 from http.server import HTTPServer, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 try:
     from PIL import Image, ImageEnhance, ImageOps
@@ -33,9 +39,30 @@ PUBLIC_DIR = BASE_DIR / "public"
 UPLOADS_DIR = PUBLIC_DIR / "uploads"
 DATA_FILE = BASE_DIR / "data" / "familia.json"
 STATE_FILE = BASE_DIR / "data" / "familia_estado.json"
+ENV_FILE = BASE_DIR / ".env"
+if ENV_FILE.is_file():
+    for _line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+        _s = _line.strip()
+        if _s and not _s.startswith("#") and "=" in _s:
+            _k, _v = _s.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
+
 PORT = int(os.environ.get("PORT", 8765))
 MAX_BODY_BYTES = 25 * 1024 * 1024  # 25 MB máximo por petición POST
 DATA_LOCK = threading.RLock()
+OLLAMA_URL = (os.environ.get("OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/")
+HANDWRITING_OCR_PROMPT = (
+    "Transcribí fielmente esta carta manuscrita en español conservando párrafos y puntuación. "
+    "No inventes texto; si una palabra es ilegible, escribí [ilegible]. Devolvé únicamente la transcripción."
+)
+
+
+def get_gemini_api_key():
+    return (os.environ.get("GEMINI_API_KEY") or "").strip()
+
+
+def get_ollama_model():
+    return (os.environ.get("OLLAMA_MODEL") or "gemma3:4b").strip()
 
 
 class PayloadTooLargeError(Exception):
@@ -100,9 +127,80 @@ def ensure_data_defaults(data):
     return data
 
 
-def load_family_data():
-    """Carga el archivo de estado si existe, o el archivo base original (protegido por lock)."""
+def normalize_tree_id(raw_id):
+    tid = str(raw_id or "default").strip().lower()
+    if not tid or tid == "default":
+        return "default"
+    if not re.match(r"^[a-z0-9][a-z0-9_-]{0,47}$", tid):
+        raise BadJsonBodyError("ID de árbol familiar inválido.")
+    return tid
+
+
+def _trees_index_path():
+    return STATE_FILE.parent / "trees_index.json"
+
+
+def _tree_file_path(tree_id):
+    tid = normalize_tree_id(tree_id)
+    return STATE_FILE if tid == "default" else STATE_FILE.parent / f"tree_{tid}.json"
+
+
+def load_trees_index():
+    """Catálogo de árboles familiares registrados (retrocompatible con default -> familia_estado.json)."""
     with DATA_LOCK:
+        idx_file = _trees_index_path()
+        trees = []
+        if idx_file.exists():
+            try:
+                loaded = json.loads(idx_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    trees = loaded
+            except Exception:
+                trees = []
+        if not any(t.get("id") == "default" for t in trees):
+            default_meta = {}
+            try:
+                default_data = load_family_data("default")
+                default_meta = default_data.get("metadata", {})
+            except Exception:
+                pass
+            trees.insert(
+                0,
+                {
+                    "id": "default",
+                    "name": default_meta.get("familyName") or "Familia Álvarez – Conti",
+                    "ownerEmail": default_meta.get("ownerEmail") or "martin.alvarez@gmail.com",
+                    "createdAt": "04/11/2026 18:15",
+                },
+            )
+        return trees
+
+
+def save_trees_index(trees):
+    with DATA_LOCK:
+        idx_file = _trees_index_path()
+        idx_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = idx_file.with_suffix(".json.tmp")
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(trees, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_file, idx_file)
+
+
+def load_family_data(tree_id="default"):
+    """Carga el archivo de estado del árbol indicado (o el árbol base si es 'default')."""
+    tid = normalize_tree_id(tree_id)
+    with DATA_LOCK:
+        if tid != "default":
+            tpath = _tree_file_path(tid)
+            if not tpath.exists():
+                raise FileNotFoundError(f"Árbol familiar '{tid}' no encontrado.")
+            with open(tpath, "r", encoding="utf-8") as f:
+                tree_data = json.load(f)
+            tree_data.setdefault("metadata", {})["treeId"] = tid
+            return ensure_data_defaults(tree_data)
+
         with open(DATA_FILE, "r", encoding="utf-8") as f:
             base_data = json.load(f)
 
@@ -112,24 +210,80 @@ def load_family_data():
                     state_data = json.load(f)
                 meta = base_data.get("metadata", {})
                 meta.update(state_data.get("metadata", {}))
+                meta["treeId"] = "default"
                 state_data["metadata"] = meta
                 return ensure_data_defaults(state_data)
             except Exception as exc:
                 print(f"[WARN] Estado corrupto en {STATE_FILE}, usando base: {exc}")
 
+        base_data.setdefault("metadata", {})["treeId"] = "default"
         return ensure_data_defaults(base_data)
 
 
-def save_family_data(data):
-    """Guarda todos los cambios de manera atómica (tmp + os.replace) para evitar corrupción de datos."""
+def save_family_data(data, tree_id="default"):
+    """Guarda los cambios de manera atómica (tmp + os.replace) para el árbol indicado."""
+    tid = normalize_tree_id(tree_id)
     with DATA_LOCK:
-        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp_file = STATE_FILE.with_suffix(".json.tmp")
+        target_file = _tree_file_path(tid)
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = target_file.with_suffix(".json.tmp")
         with open(tmp_file, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp_file, STATE_FILE)
+        os.replace(tmp_file, target_file)
+
+
+def is_user_directly_authorized(data, user_email):
+    clean = str(user_email or "").strip().lower()
+    if not clean:
+        return False
+    meta = data.get("metadata", {})
+    owner = (meta.get("ownerEmail") or "").lower()
+    if clean == owner:
+        return True
+    if any(e.lower() == clean for e in meta.get("coEditors", [])):
+        return True
+    if any(e.lower() == clean for e in meta.get("allowedEmails", [])):
+        return True
+    if clean.startswith("codigo:"):
+        code_val = clean.split("codigo:", 1)[1].strip().upper()
+        return any((c.get("code") or "").strip().upper() == code_val for c in meta.get("accessCodes", []))
+    return False
+
+
+def get_linked_tree_ids(data):
+    ids = set()
+    for m in data.get("members", []):
+        for lnk in m.get("linkedTrees") or []:
+            if lnk.get("treeId"):
+                ids.add(str(lnk["treeId"]).strip().lower())
+    return ids
+
+
+def has_cross_tree_read_access(target_tree_id, user_email):
+    """Punto 20: Lectura cruzada automática en Solo Lectura si el usuario pertenece a un árbol vinculado."""
+    if not user_email:
+        return False
+    tid = normalize_tree_id(target_tree_id)
+    try:
+        target_data = load_family_data(tid)
+    except Exception:
+        return False
+    target_links = get_linked_tree_ids(target_data)
+    for entry in load_trees_index():
+        other_id = entry.get("id")
+        if not other_id or other_id == tid:
+            continue
+        try:
+            other_data = load_family_data(other_id)
+        except Exception:
+            continue
+        if not is_user_directly_authorized(other_data, user_email):
+            continue
+        if other_id in target_links or tid in get_linked_tree_ids(other_data):
+            return True
+    return False
 
 
 def get_user_role(data, user_email):
@@ -151,17 +305,69 @@ def get_user_role(data, user_email):
     return "Lector"
 
 
-def sanitize_public_family_data(data, requester_email=""):
+def sanitize_public_family_data(data, requester_email="", cross_tree_readonly=False):
     """Oculta códigos de invitación privados a usuarios no editores o sin sesión."""
     clean_data = copy.deepcopy(data)
+    meta = clean_data.setdefault("metadata", {})
+    meta["cloudOcrEnabled"] = bool(get_gemini_api_key())
+    meta["crossTreeReadOnly"] = bool(cross_tree_readonly)
     if not can_user_edit(data, requester_email):
-        meta = clean_data.get("metadata", {})
         meta.pop("accessCodes", None)
     return clean_data
 
 
 def can_user_edit(data, user_email):
     return get_user_role(data, user_email) in ("Propietario", "Co-editor")
+
+
+def is_google_user(user_email):
+    clean = str(user_email or "").strip().lower()
+    return bool(clean and "@" in clean and not clean.startswith("codigo:"))
+
+
+def find_member(data, member_id):
+    return next((m for m in data.get("members", []) if m.get("id") == member_id), None)
+
+
+def is_future_birth_date(raw_val):
+    """Devuelve True si la fecha o año de nacimiento es estrictamente posterior a hoy."""
+    text = str(raw_val or "").strip()
+    if not text:
+        return False
+    today = date.today()
+
+    # YYYY-MM-DD
+    m_iso = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", text)
+    if m_iso:
+        y, mo, d = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+        try:
+            return date(y, mo, d) > today
+        except ValueError:
+            return y > today.year
+
+    # DD/MM/YYYY
+    m_dmy = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$", text)
+    if m_dmy:
+        d, mo, y = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+        try:
+            return date(y, mo, d) > today
+        except ValueError:
+            return y > today.year
+
+    # MM/YYYY o YYYY-MM
+    m_my = re.match(r"^(\d{1,2})[/-](\d{4})$", text)
+    if m_my:
+        return (int(m_my.group(2)), int(m_my.group(1))) > (today.year, today.month)
+    m_ym = re.match(r"^(\d{4})-(\d{1,2})$", text)
+    if m_ym:
+        return (int(m_ym.group(1)), int(m_ym.group(2))) > (today.year, today.month)
+
+    # Año de 4 dígitos (p.ej. "2028", "c. 2030")
+    m_year = re.search(r"\b(\d{4})\b", text)
+    if m_year:
+        return int(m_year.group(1)) > today.year
+
+    return False
 
 
 def add_history_entry(data, actor_email, category, summary, details=""):
@@ -372,6 +578,15 @@ def sync_member_into_tree(members, updated_member, children_ids=None):
                 "period": (p.get("period") or "").strip(),
             }
         )
+
+    # Punto 13: Solo puede existir UNA nupcia 'current' (♥); las anteriores pasan automáticamente a 'previous' (♡)
+    current_indices = [i for i, p in enumerate(cleaned_partnerships) if p.get("status") == "current"]
+    if len(current_indices) > 1:
+        keep_idx = max(current_indices, key=lambda i: (cleaned_partnerships[i]["order"], i))
+        for i in current_indices:
+            if i != keep_idx:
+                cleaned_partnerships[i]["status"] = "previous"
+
     updated_member["partnerships"] = cleaned_partnerships
     current_partner = next(
         (p["partnerId"] for p in cleaned_partnerships if p.get("status") == "current"),
@@ -380,10 +595,11 @@ def sync_member_into_tree(members, updated_member, children_ids=None):
     updated_member["spouseId"] = current_partner
 
     partner_map = {p["partnerId"]: p for p in cleaned_partnerships}
+    demote_third_parties = []  # lista de (partner_id_que_cambio, ex_pareja_tercero_id)
     for m in members:
         if m["id"] == member_id:
             continue
-        m_parts = list(get_member_partnerships(m))
+        m_parts = [dict(mp) for mp in get_member_partnerships(m)]
         if m["id"] in partner_map:
             p_info = partner_map[m["id"]]
             reciprocal = {
@@ -392,6 +608,11 @@ def sync_member_into_tree(members, updated_member, children_ids=None):
                 "status": p_info["status"],
                 "period": p_info.get("period", ""),
             }
+            if p_info["status"] == "current":
+                for mp in m_parts:
+                    if mp.get("partnerId") != member_id and mp.get("status") == "current":
+                        mp["status"] = "previous"
+                        demote_third_parties.append((m["id"], mp.get("partnerId")))
             replaced_rec = False
             for i_mp, mp in enumerate(m_parts):
                 if mp.get("partnerId") == member_id:
@@ -403,11 +624,25 @@ def sync_member_into_tree(members, updated_member, children_ids=None):
         else:
             m_parts = [mp for mp in m_parts if mp.get("partnerId") != member_id]
         m["partnerships"] = m_parts
-        m_curr = next(
+        m["spouseId"] = next(
             (mp["partnerId"] for mp in m_parts if mp.get("status") == "current"),
             None,
         )
-        m["spouseId"] = m_curr
+
+    # Sincronizar el paso a 'previous' en terceros cónyuges anteriores desplazados por una nueva nupcia
+    for changed_partner_id, third_id in demote_third_parties:
+        third_member = next((m for m in members if m["id"] == third_id), None)
+        if not third_member:
+            continue
+        t_parts = [dict(tp) for tp in get_member_partnerships(third_member)]
+        for tp in t_parts:
+            if tp.get("partnerId") == changed_partner_id and tp.get("status") == "current":
+                tp["status"] = "previous"
+        third_member["partnerships"] = t_parts
+        third_member["spouseId"] = next(
+            (tp["partnerId"] for tp in t_parts if tp.get("status") == "current"),
+            None,
+        )
 
     if isinstance(children_ids, list) and len(children_ids) > 0:
         for m in members:
@@ -441,7 +676,75 @@ def remove_member_from_tree(data, target_id):
     return target
 
 
-def save_data_url_file(data_url, subfolder, prefix="archivo"):
+def move_upload_to_trash(url_path):
+    """Punto 18: Mueve un archivo físico de public/uploads/ a public/uploads/_papelera/ (espejo Papelera de Drive)."""
+    raw = str(url_path or "").strip()
+    if not (raw.startswith("./uploads/") or raw.startswith("/uploads/")):
+        return False
+    candidate = (PUBLIC_DIR / raw.lstrip("./")).resolve()
+    uploads_root = UPLOADS_DIR.resolve()
+    if not candidate.is_relative_to(uploads_root) or not candidate.is_file():
+        return False
+    trash_dir = UPLOADS_DIR / "_papelera"
+    trash_dir.mkdir(parents=True, exist_ok=True)
+    dest = trash_dir / f"{int(time.time())}-{candidate.name}"
+    shutil.move(str(candidate), str(dest))
+    return True
+
+
+def remove_media_from_member(member, media_type, media_id=""):
+    """Punto 18: Quita un contenido multimedia del familiar y envía sus archivos físicos a _papelera/."""
+    if media_type == "letter":
+        letters = member.get("letters", [])
+        target = next((l for l in letters if l.get("id") == media_id), None)
+        if not target:
+            return None
+        member["letters"] = [l for l in letters if l.get("id") != media_id]
+        for key in ("scanImageUrl", "enhancedScanUrl", "documentUrl", "customAudioUrl"):
+            move_upload_to_trash(target.get(key))
+        return target.get("title") or "Carta"
+
+    if media_type == "photo":
+        photos = member.get("photos", [])
+        target = next((p for p in photos if p.get("id") == media_id), None)
+        if not target:
+            return None
+        member["photos"] = [p for p in photos if p.get("id") != media_id]
+        move_upload_to_trash(target.get("imageUrl"))
+        return target.get("title") or "Fotografía"
+
+    if media_type == "video":
+        videos = member.get("videos", [])
+        target = next((v for v in videos if v.get("id") == media_id), None)
+        if not target:
+            return None
+        member["videos"] = [v for v in videos if v.get("id") != media_id]
+        move_upload_to_trash(target.get("videoUrl"))
+        return target.get("title") or "Video"
+
+    if media_type == "bio_audio":
+        if not member.get("bioAudioUrl"):
+            return None
+        title = member.get("bioAudioTitle") or "Audio de biografía"
+        move_upload_to_trash(member.get("bioAudioUrl"))
+        for key in ("bioAudioUrl", "bioAudioTitle", "bioAudioSizeKB", "bioAudioYear", "bioAudioNote"):
+            member.pop(key, None)
+        return title
+
+    if media_type == "letter_audio":
+        target = next((l for l in member.get("letters", []) if l.get("id") == media_id), None)
+        if not target or not target.get("customAudioUrl"):
+            return None
+        title = target.get("customAudioTitle") or f"Audio de {target.get('title') or 'carta'}"
+        move_upload_to_trash(target.get("customAudioUrl"))
+        for key in ("customAudioUrl", "customAudioTitle", "customAudioSizeKB", "customAudioDate"):
+            target.pop(key, None)
+        return title
+
+    return None
+
+
+def save_data_url_file(data_url, subfolder, prefix="archivo", orig_filename=""):
     if not data_url or not data_url.startswith("data:"):
         return None, 0
 
@@ -475,8 +778,20 @@ def save_data_url_file(data_url, subfolder, prefix="archivo"):
         "audio/x-m4a": ".m4a",
         "audio/aac": ".aac",
         "audio/webm": ".webm",
+        "application/pdf": ".pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+        "application/msword": ".doc",
+        "application/vnd.oasis.opendocument.text": ".odt",
+        "application/rtf": ".rtf",
+        "text/rtf": ".rtf",
+        "text/plain": ".txt",
     }
-    ext = ext_map.get(mime_type, ".bin")
+    ext = ext_map.get(mime_type)
+    if not ext and orig_filename:
+        cand = Path(orig_filename).suffix.lower()
+        if cand in (".pdf", ".docx", ".doc", ".odt", ".rtf", ".txt", ".jpg", ".jpeg", ".png", ".webp"):
+            ext = cand
+    ext = ext or ".bin"
     target_dir = UPLOADS_DIR / subfolder
     target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -489,10 +804,87 @@ def save_data_url_file(data_url, subfolder, prefix="archivo"):
     return f"./uploads/{subfolder}/{filename}", size_kb
 
 
-def preprocess_image_for_ocr(data_url):
+def prepare_color_jpeg_for_vlm(raw_bytes, max_dim=1400):
+    """Prepara JPEG en color redimensionado para VLMs (Gemini/Gemma leen mejor tinta antigua en color)."""
+    if not HAS_PIL:
+        return base64.b64encode(raw_bytes).decode("ascii")
+    img = Image.open(io.BytesIO(raw_bytes))
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _ocr_via_ollama(b64_jpg, model=None):
+    model_name = model or get_ollama_model()
+    payload = json.dumps(
+        {
+            "model": model_name,
+            "stream": False,
+            "messages": [{"role": "user", "content": HANDWRITING_OCR_PROMPT, "images": [b64_jpg]}],
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{OLLAMA_URL}/api/chat",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        text = ((body.get("message") or {}).get("content") or "").strip()
+        return {"ok": bool(text), "text": text, "engine": f"ollama:{model_name}"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _ocr_via_gemini(b64_jpg, api_key, engine_tag="gemini:owner"):
+    if not api_key:
+        return {"ok": False, "error": "Clave de Google Gemini no configurada."}
+    # shortcut: sin retry multi-modelo ante 429, avisar para reintentar en 1 minuto
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    payload = json.dumps(
+        {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": HANDWRITING_OCR_PROMPT},
+                        {"inline_data": {"mime_type": "image/jpeg", "data": b64_jpg}},
+                    ]
+                }
+            ]
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        parts = (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+        text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+        if not text:
+            return {"ok": False, "error": "Google Gemini no devolvió texto legible para esta imagen."}
+        return {"ok": True, "text": text, "engine": engine_tag}
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            return {"ok": False, "error": "Cuota gratuita por minuto de Google Gemini alcanzada; reintentá en 1 minuto."}
+        if exc.code in (400, 401, 403):
+            return {"ok": False, "error": "Clave de Google Gemini inválida o sin permisos en Google AI Studio."}
+        return {"ok": False, "error": f"Error HTTP {exc.code} al consultar Google Gemini."}
+    except Exception as exc:
+        return {"ok": False, "error": f"No se pudo conectar con Google Gemini: {exc}"}
+
+
+def preprocess_image_for_ocr(data_url, use_cloud=False, user_gemini_key=None):
     """
     Preprocesa la fotografía o escaneo de una carta (realce de contraste en papel antiguo)
-    para facilitar tanto el OCR (Tesseract.js / Tesseract / Drive OCR) como la lectura visual.
+    e intenta extracción manuscrita con Google Gemini (nube/BYOK) o Ollama local (Gemma 3).
     """
     if not data_url or not data_url.startswith("data:"):
         return {"ok": False, "error": "Imagen inválida para OCR"}
@@ -506,12 +898,15 @@ def preprocess_image_for_ocr(data_url):
     width, height = 0, 0
     server_text = ""
     server_ocr_used = False
+    ocr_engine = ""
+    vlm_b64 = ""
 
     if HAS_PIL:
         try:
             img = Image.open(io.BytesIO(raw_bytes))
             img = ImageOps.exif_transpose(img)
             width, height = img.size
+            vlm_b64 = prepare_color_jpeg_for_vlm(raw_bytes)
 
             if width < 1000:
                 ratio = 1200 / max(1, width)
@@ -529,27 +924,52 @@ def preprocess_image_for_ocr(data_url):
             gray.save(buf, format="JPEG", quality=88)
             enhanced_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
             enhanced_data_url = f"data:image/jpeg;base64,{enhanced_b64}"
-
-            tesseract_bin = shutil.which("tesseract")
-            if tesseract_bin:
-                tmp_path = BASE_DIR / "data" / f"tmp-ocr-{int(time.time() * 1000)}.jpg"
-                tmp_path.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    gray.save(tmp_path, format="JPEG", quality=92)
-                    proc = subprocess.run(
-                        [tesseract_bin, str(tmp_path), "stdout", "-l", "spa+eng"],
-                        capture_output=True,
-                        text=True,
-                        timeout=20,
-                    )
-                    if proc.returncode == 0 and proc.stdout.strip():
-                        server_text = proc.stdout.strip()
-                        server_ocr_used = True
-                finally:
-                    if tmp_path.exists():
-                        tmp_path.unlink()
         except Exception as e:
             return {"ok": False, "error": f"Error procesando imagen: {e}"}
+    else:
+        vlm_b64 = base64.b64encode(raw_bytes).decode("ascii")
+
+    # 1. Nube explícita (clave BYOK del Co-editor o clave del Propietario)
+    if user_gemini_key:
+        g_res = _ocr_via_gemini(vlm_b64, user_gemini_key, engine_tag="gemini:byok")
+        if not g_res.get("ok"):
+            return {"ok": False, "error": g_res.get("error"), "enhancedDataUrl": enhanced_data_url}
+        server_text = g_res["text"]
+        server_ocr_used = True
+        ocr_engine = g_res["engine"]
+    elif use_cloud:
+        g_res = _ocr_via_gemini(vlm_b64, get_gemini_api_key(), engine_tag="gemini:owner")
+        if not g_res.get("ok"):
+            return {"ok": False, "error": g_res.get("error"), "enhancedDataUrl": enhanced_data_url}
+        server_text = g_res["text"]
+        server_ocr_used = True
+        ocr_engine = g_res["engine"]
+    else:
+        # 2. Local gratuito y privado: Ollama (Google Gemma 3 4B) -> fallback Tesseract binario / Tesseract.js
+        oll_res = _ocr_via_ollama(vlm_b64)
+        if oll_res.get("ok") and oll_res.get("text"):
+            server_text = oll_res["text"]
+            server_ocr_used = True
+            ocr_engine = oll_res["engine"]
+        elif HAS_PIL and shutil.which("tesseract"):
+            tesseract_bin = shutil.which("tesseract")
+            tmp_path = BASE_DIR / "data" / f"tmp-ocr-{int(time.time() * 1000)}.jpg"
+            tmp_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                tmp_path.write_bytes(base64.b64decode(enhanced_data_url.split(",", 1)[1]))
+                proc = subprocess.run(
+                    [tesseract_bin, str(tmp_path), "stdout", "-l", "spa+eng"],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    server_text = proc.stdout.strip()
+                    server_ocr_used = True
+                    ocr_engine = "tesseract-server"
+            finally:
+                if tmp_path.exists():
+                    tmp_path.unlink()
 
     return {
         "ok": True,
@@ -558,7 +978,179 @@ def preprocess_image_for_ocr(data_url):
         "height": height,
         "serverOcrUsed": server_ocr_used,
         "serverText": server_text,
+        "ocrEngine": ocr_engine,
         "pilEnabled": HAS_PIL,
+    }
+
+
+def extract_document_text(data_url, filename="", use_cloud=False, user_gemini_key=None):
+    """
+    Extrae texto de documentos (PDF, DOCX, DOC, ODT, TXT) usando únicamente stdlib y
+    binarios nativos del sistema. Si el archivo es imagen o PDF escaneado, prepara la
+    imagen para OCR con `preprocess_image_for_ocr()`.
+    """
+    if not data_url or not data_url.startswith("data:"):
+        return {"ok": False, "error": "Archivo inválido para procesamiento."}
+
+    match = re.match(r"^data:([^;,]+)(?:;[^,]+)*;base64,(.+)$", data_url, re.DOTALL)
+    if not match:
+        return {"ok": False, "error": "Formato base64 inválido."}
+
+    mime_type = match.group(1).strip().lower()
+    ext = Path(filename or "").suffix.lower()
+    if mime_type.startswith("image/") or ext in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"):
+        return preprocess_image_for_ocr(data_url, use_cloud=use_cloud, user_gemini_key=user_gemini_key)
+
+    try:
+        raw_bytes = base64.b64decode(match.group(2), validate=True)
+    except Exception:
+        return {"ok": False, "error": "No se pudo decodificar el documento."}
+
+    # TXT plano
+    if ext == ".txt" or mime_type == "text/plain":
+        try:
+            text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw_bytes.decode("latin-1", errors="replace")
+        return {
+            "ok": True,
+            "isDocument": True,
+            "docFormat": "txt",
+            "serverOcrUsed": True,
+            "serverText": text.strip(),
+            "enhancedDataUrl": None,
+        }
+
+    # DOCX (MS Word / Google Docs exportado como .docx)
+    if ext == ".docx" or "wordprocessingml" in mime_type:
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                xml_bytes = zf.read("word/document.xml")
+            root = ET.fromstring(xml_bytes)
+            paragraphs = []
+            for p in root.iter():
+                if p.tag.endswith("}p") or p.tag == "p":
+                    line = "".join(t for t in p.itertext()).strip()
+                    if line:
+                        paragraphs.append(line)
+            return {
+                "ok": True,
+                "isDocument": True,
+                "docFormat": "docx",
+                "serverOcrUsed": True,
+                "serverText": "\n".join(paragraphs),
+                "enhancedDataUrl": None,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": f"No se pudo leer el archivo DOCX: {exc}"}
+
+    # ODT (LibreOffice / OpenOffice / Google Docs exportado como .odt)
+    if ext == ".odt" or "opendocument.text" in mime_type:
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                xml_bytes = zf.read("content.xml")
+            root = ET.fromstring(xml_bytes)
+            paragraphs = []
+            for el in root.iter():
+                if el.tag.endswith("}p") or el.tag.endswith("}h"):
+                    line = "".join(t for t in el.itertext()).strip()
+                    if line:
+                        paragraphs.append(line)
+            return {
+                "ok": True,
+                "isDocument": True,
+                "docFormat": "odt",
+                "serverOcrUsed": True,
+                "serverText": "\n".join(paragraphs),
+                "enhancedDataUrl": None,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": f"No se pudo leer el archivo ODT: {exc}"}
+
+    # PDF (texto nativo con pdftotext, o fallback a imagen página 1 con pdftoppm para PDF escaneado)
+    if ext == ".pdf" or mime_type == "application/pdf":
+        pdftotext_bin = shutil.which("pdftotext")
+        if pdftotext_bin:
+            try:
+                proc = subprocess.run(
+                    [pdftotext_bin, "-", "-"],
+                    input=raw_bytes,
+                    capture_output=True,
+                    timeout=20,
+                )
+                extracted = proc.stdout.decode("utf-8", errors="replace").strip() if proc.returncode == 0 else ""
+                if extracted:
+                    return {
+                        "ok": True,
+                        "isDocument": True,
+                        "docFormat": "pdf",
+                        "serverOcrUsed": True,
+                        "serverText": extracted,
+                        "enhancedDataUrl": None,
+                    }
+            except Exception:
+                pass
+
+        pdftoppm_bin = shutil.which("pdftoppm")
+        if pdftoppm_bin:
+            try:
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    pdf_path = Path(tmpdir) / "doc.pdf"
+                    out_prefix = Path(tmpdir) / "page"
+                    pdf_path.write_bytes(raw_bytes)
+                    subprocess.run(
+                        [pdftoppm_bin, "-jpeg", "-r", "150", "-f", "1", "-l", "1", str(pdf_path), str(out_prefix)],
+                        capture_output=True,
+                        timeout=25,
+                    )
+                    jpgs = sorted(Path(tmpdir).glob("page*.jpg"))
+                    if jpgs:
+                        img_b64 = base64.b64encode(jpgs[0].read_bytes()).decode("ascii")
+                        ocr_res = preprocess_image_for_ocr(
+                            f"data:image/jpeg;base64,{img_b64}",
+                            use_cloud=use_cloud,
+                            user_gemini_key=user_gemini_key,
+                        )
+                        ocr_res["isDocument"] = True
+                        ocr_res["docFormat"] = "pdf_scanned"
+                        return ocr_res
+            except Exception as exc:
+                return {"ok": False, "error": f"No se pudo renderizar el PDF escaneado: {exc}"}
+
+        return {
+            "ok": True,
+            "isDocument": True,
+            "docFormat": "pdf",
+            "serverOcrUsed": True,
+            "serverText": "",
+            "enhancedDataUrl": None,
+        }
+
+    # DOC clásico (MS Word 97-2003) con antiword o catdoc
+    if ext == ".doc" or mime_type == "application/msword":
+        tool = shutil.which("antiword") or shutil.which("catdoc")
+        if not tool:
+            return {"ok": False, "error": "El servidor no tiene extractor para archivos .doc antiguos."}
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                doc_path = Path(tmpdir) / "doc.doc"
+                doc_path.write_bytes(raw_bytes)
+                proc = subprocess.run([tool, str(doc_path)], capture_output=True, timeout=20)
+                text = proc.stdout.decode("utf-8", errors="replace").strip()
+                return {
+                    "ok": True,
+                    "isDocument": True,
+                    "docFormat": "doc",
+                    "serverOcrUsed": True,
+                    "serverText": text,
+                    "enhancedDataUrl": None,
+                }
+        except Exception as exc:
+            return {"ok": False, "error": f"No se pudo leer el archivo .doc: {exc}"}
+
+    return {
+        "ok": False,
+        "error": "Formato no soportado. Usá imágenes, PDF, DOCX, DOC, ODT o TXT.",
     }
 
 
@@ -592,26 +1184,176 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise BadJsonBodyError(f"Cuerpo JSON malformado: {exc}")
 
+    def _require_editor(self, data, user_email, msg="Sin permiso de edición"):
+        if not can_user_edit(data, user_email):
+            self._send_json({"ok": False, "error": msg}, 403)
+            return False
+        return True
+
+    def _find_member_or_404(self, data, member_id):
+        member = find_member(data, member_id)
+        if not member:
+            self._send_json({"ok": False, "error": "Familiar no encontrado"}, 404)
+        return member
+
+    def _req_tree_id(self, body=None, qs=None):
+        raw = ""
+        if isinstance(body, dict) and body.get("treeId"):
+            raw = body.get("treeId")
+        elif isinstance(qs, dict) and qs.get("treeId"):
+            raw = qs.get("treeId", [""])[0]
+        else:
+            raw = self.headers.get("X-Tree-Id") or "default"
+        return normalize_tree_id(raw)
+
     def do_GET(self):
         parsed = urlparse(self.path)
+        qs = parse_qs(parsed.query)
+
+        if parsed.path == "/api/trees":
+            req_user = (qs.get("userEmail", [""])[0] or self.headers.get("X-User-Email") or "").strip()
+            trees_out = []
+            for entry in load_trees_index():
+                tid = entry.get("id", "default")
+                try:
+                    tdata = load_family_data(tid)
+                except Exception:
+                    continue
+                direct = is_user_directly_authorized(tdata, req_user)
+                cross = False if direct else has_cross_tree_read_access(tid, req_user)
+                role = get_user_role(tdata, req_user) if direct else "Lector"
+                trees_out.append(
+                    {
+                        "id": tid,
+                        "name": tdata.get("metadata", {}).get("familyName") or entry.get("name") or tid,
+                        "ownerEmail": tdata.get("metadata", {}).get("ownerEmail") or entry.get("ownerEmail") or "",
+                        "memberCount": len(tdata.get("members", [])),
+                        "role": role,
+                        "accessType": "direct" if direct else ("cross_tree_readonly" if cross else ("default" if tid == "default" else "restricted")),
+                    }
+                )
+            return self._send_json({"ok": True, "trees": trees_out})
 
         if parsed.path == "/api/family":
-            qs = parse_qs(parsed.query)
             req_user = (qs.get("userEmail", [""])[0] or self.headers.get("X-User-Email") or "").strip()
-            data = load_family_data()
-            return self._send_json(sanitize_public_family_data(data, req_user))
+            try:
+                tree_id = self._req_tree_id(qs=qs)
+                data = load_family_data(tree_id)
+            except BadJsonBodyError as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
+            except FileNotFoundError as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 404)
+
+            cross_ro = False
+            if tree_id != "default" and req_user and not is_user_directly_authorized(data, req_user):
+                if has_cross_tree_read_access(tree_id, req_user):
+                    cross_ro = True
+                else:
+                    return self._send_json(
+                        {"ok": False, "error": "No tienes acceso a este árbol familiar."},
+                        403,
+                    )
+            return self._send_json(sanitize_public_family_data(data, req_user, cross_tree_readonly=cross_ro))
 
         if parsed.path == "/api/family/access-codes":
-            qs = parse_qs(parsed.query)
             req_user = (qs.get("userEmail", [""])[0] or self.headers.get("X-User-Email") or "").strip()
-            data = load_family_data()
-            if not can_user_edit(data, req_user):
-                return self._send_json({"ok": False, "error": "Sin permisos administrativos."}, 403)
+            try:
+                tree_id = self._req_tree_id(qs=qs)
+                data = load_family_data(tree_id)
+            except (BadJsonBodyError, FileNotFoundError) as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
+            if not self._require_editor(data, req_user, "Sin permisos administrativos."):
+                return
             return self._send_json({"ok": True, "accessCodes": data.get("metadata", {}).get("accessCodes", [])})
 
         if parsed.path == "/api/family/comments":
-            data = load_family_data()
+            try:
+                tree_id = self._req_tree_id(qs=qs)
+                data = load_family_data(tree_id)
+            except (BadJsonBodyError, FileNotFoundError) as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
             return self._send_json({"ok": True, "comments": data.get("readerComments", [])})
+
+        # Punto 9: Descarga de foto en tamaño original (solo usuarios con cuenta Google) + registro
+        if parsed.path == "/api/family/photo-download":
+            req_user = (qs.get("userEmail", [""])[0] or self.headers.get("X-User-Email") or "").strip()
+            member_id = (qs.get("memberId", [""])[0] or "").strip()
+            photo_id = (qs.get("photoId", [""])[0] or "").strip()
+            try:
+                tree_id = self._req_tree_id(qs=qs)
+            except BadJsonBodyError as exc:
+                return self._send_json({"ok": False, "error": str(exc)}, 400)
+
+            if not is_google_user(req_user):
+                return self._send_json(
+                    {
+                        "ok": False,
+                        "error": "La descarga en tamaño original está disponible solo para usuarios registrados con cuenta de Google.",
+                    },
+                    403,
+                )
+
+            with DATA_LOCK:
+                try:
+                    data = load_family_data(tree_id)
+                except FileNotFoundError as exc:
+                    return self._send_json({"ok": False, "error": str(exc)}, 404)
+                member = self._find_member_or_404(data, member_id)
+                if not member:
+                    return
+                photo = next((p for p in member.get("photos", []) if p.get("id") == photo_id), None)
+                if not photo:
+                    return self._send_json({"ok": False, "error": "Fotografía no encontrada"}, 404)
+
+                safe_title = re.sub(r"[^a-zA-Z0-9_-]+", "_", photo.get("title") or "foto").strip("_")[:60] or "foto"
+                img_url = (photo.get("imageUrl") or "").strip()
+                raw_bytes = None
+                content_type = "application/octet-stream"
+                download_name = f"{safe_title}.jpg"
+
+                if img_url.startswith("./uploads/") or img_url.startswith("/uploads/"):
+                    rel = img_url.lstrip("./")
+                    candidate = (PUBLIC_DIR / rel).resolve()
+                    if candidate.is_relative_to(UPLOADS_DIR.resolve()) and candidate.is_file():
+                        raw_bytes = candidate.read_bytes()
+                        content_type = mimetypes.guess_type(candidate.name)[0] or "image/jpeg"
+                        download_name = f"{safe_title}{candidate.suffix or '.jpg'}"
+
+                if raw_bytes is None:
+                    # Foto de demostración generada como SVG de alta resolución
+                    title_esc = (photo.get("title") or "Fotografía familiar").replace("&", "&amp;").replace("<", "&lt;")
+                    year_esc = str(photo.get("year") or "").replace("&", "&amp;").replace("<", "&lt;")
+                    cap_esc = (photo.get("caption") or "").replace("&", "&amp;").replace("<", "&lt;")[:140]
+                    svg = (
+                        f'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">'
+                        f'<rect width="1200" height="900" fill="#efe3cd"/>'
+                        f'<rect x="40" y="40" width="1120" height="820" rx="20" fill="#dcc5a1" stroke="#7a5c3d" stroke-width="6"/>'
+                        f'<text x="600" y="390" text-anchor="middle" font-family="Georgia,serif" font-size="46" fill="#3a2818">{title_esc}</text>'
+                        f'<text x="600" y="455" text-anchor="middle" font-family="Georgia,serif" font-size="30" fill="#5e4630">{member.get("name","")} · {year_esc}</text>'
+                        f'<text x="600" y="530" text-anchor="middle" font-family="Georgia,serif" font-size="22" fill="#4f3a27">{cap_esc}</text>'
+                        f'</svg>'
+                    )
+                    raw_bytes = svg.encode("utf-8")
+                    content_type = "image/svg+xml"
+                    download_name = f"{safe_title}.svg"
+
+                add_history_entry(
+                    data,
+                    req_user,
+                    "photo_downloaded",
+                    f"Descargó fotografía original '{photo.get('title', 'Sin título')}'",
+                    f"Familiar: {member.get('name', '')} · Archivo: {download_name}",
+                )
+                save_family_data(data, tree_id)
+
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Disposition", f'attachment; filename="{download_name}"; filename*=UTF-8\'\'{quote(download_name)}')
+            self.send_header("Content-Length", str(len(raw_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw_bytes)
+            return
 
         if parsed.path == "/fallback-data.js":
             data = sanitize_public_family_data(load_family_data(), "")
@@ -674,22 +1416,426 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         try:
+            parsed = urlparse(self.path)
+            # Rutas lentas con llamadas de red/IA corren fuera de DATA_LOCK para no bloquear el servidor
+            if parsed.path == "/api/ocr":
+                return self._handle_post_ocr()
+            if parsed.path == "/api/family/resolve-approval":
+                return self._handle_post_resolve_approval()
             with DATA_LOCK:
                 return self._handle_post()
         except PayloadTooLargeError as exc:
             return self._send_json({"ok": False, "error": str(exc)}, 413)
         except BadJsonBodyError as exc:
             return self._send_json({"ok": False, "error": str(exc)}, 400)
+        except FileNotFoundError as exc:
+            return self._send_json({"ok": False, "error": str(exc)}, 404)
+
+    def _handle_post_ocr(self):
+        body = self._read_body_json()
+        tree_id = self._req_tree_id(body=body)
+        user_email = (body.get("userEmail") or self.headers.get("X-User-Email") or "").strip()
+        user_gemini_key = (self.headers.get("X-User-Gemini-Key") or "").strip()
+        use_cloud = bool(body.get("useCloud", False))
+
+        if use_cloud or user_gemini_key:
+            with DATA_LOCK:
+                data = load_family_data(tree_id)
+                role = get_user_role(data, user_email)
+            if user_gemini_key:
+                if role not in ("Propietario", "Co-editor"):
+                    return self._send_json(
+                        {"ok": False, "error": "Solo editores y co-editores pueden usar OCR con IA."},
+                        403,
+                    )
+            else:
+                if role != "Propietario":
+                    return self._send_json(
+                        {
+                            "ok": False,
+                            "error": "Solo el propietario puede consumir IA en la nube del sitio. Usá tu propia clave gratuita de Gemini o solicitá autorización al propietario.",
+                        },
+                        403,
+                    )
+                if not get_gemini_api_key():
+                    return self._send_json(
+                        {"ok": False, "error": "El servidor no tiene configurada GEMINI_API_KEY."},
+                        400,
+                    )
+
+        result = extract_document_text(
+            body.get("dataUrl"),
+            filename=body.get("filename") or "",
+            use_cloud=use_cloud and not user_gemini_key,
+            user_gemini_key=user_gemini_key or None,
+        )
+        return self._send_json(result, 200 if result.get("ok") else 400)
+
+    def _handle_post_resolve_approval(self):
+        body = self._read_body_json()
+        tree_id = self._req_tree_id(body=body)
+        user_email = (body.get("userEmail") or "").strip().lower()
+        req_id = body.get("requestId")
+        decision = body.get("decision")  # 'approve' | 'reject'
+
+        raw_img_bytes = None
+        target_member_id = None
+        target_letter_id = None
+
+        with DATA_LOCK:
+            data = load_family_data(tree_id)
+            if get_user_role(data, user_email) != "Propietario":
+                return self._send_json(
+                    {"ok": False, "error": "Solo el propietario puede aprobar o rechazar decisiones."},
+                    403,
+                )
+
+            pending = data.get("pendingApprovals", [])
+            req_obj = next((r for r in pending if r.get("id") == req_id), None)
+            if not req_obj:
+                return self._send_json({"ok": False, "error": "Solicitud no encontrada"}, 404)
+
+            if req_obj.get("type") != "cloud_ocr" or decision != "approve":
+                data["pendingApprovals"] = [r for r in pending if r.get("id") != req_id]
+                if decision == "approve":
+                    if req_obj.get("type") == "delete_member":
+                        remove_member_from_tree(data, req_obj["targetMemberId"])
+                    elif req_obj.get("type") == "delete_media":
+                        tgt_m = find_member(data, req_obj.get("targetMemberId"))
+                        if tgt_m:
+                            remove_media_from_member(tgt_m, req_obj.get("mediaType"), req_obj.get("mediaId", ""))
+                save_family_data(data, tree_id)
+                return self._send_json({"ok": True, "decision": decision, "data": data})
+
+            # Aprobación de OCR IA en la nube: leer imagen bajo lock y llamar a Gemini FUERA del lock
+            if not get_gemini_api_key():
+                return self._send_json(
+                    {"ok": False, "error": "Configurá GEMINI_API_KEY en el servidor para autorizar OCR en la nube."},
+                    400,
+                )
+            target_member_id = req_obj.get("targetMemberId")
+            target_letter_id = req_obj.get("targetLetterId")
+            member = find_member(data, target_member_id)
+            letter = next((l for l in (member or {}).get("letters", []) if l.get("id") == target_letter_id), None)
+            if not member or not letter:
+                data["pendingApprovals"] = [r for r in pending if r.get("id") != req_id]
+                save_family_data(data, tree_id)
+                return self._send_json({"ok": False, "error": "La carta solicitada ya no existe."}, 404)
+
+            img_url = (letter.get("scanImageUrl") or letter.get("enhancedScanUrl") or "").strip()
+            if img_url.startswith("./uploads/") or img_url.startswith("/uploads/"):
+                candidate = (PUBLIC_DIR / img_url.lstrip("./")).resolve()
+                if candidate.is_relative_to(UPLOADS_DIR.resolve()) and candidate.is_file():
+                    raw_img_bytes = candidate.read_bytes()
+            if not raw_img_bytes:
+                return self._send_json(
+                    {"ok": False, "error": "No se encontró el archivo de imagen de esta carta en el servidor."},
+                    404,
+                )
+
+        # Llamada lenta a Google Gemini FUERA de DATA_LOCK
+        vlm_b64 = prepare_color_jpeg_for_vlm(raw_img_bytes)
+        ocr_res = _ocr_via_gemini(vlm_b64, get_gemini_api_key(), engine_tag="gemini:owner")
+        if not ocr_res.get("ok"):
+            return self._send_json({"ok": False, "error": ocr_res.get("error")}, 502)
+
+        with DATA_LOCK:
+            data = load_family_data(tree_id)
+            data["pendingApprovals"] = [r for r in data.get("pendingApprovals", []) if r.get("id") != req_id]
+            member = find_member(data, target_member_id)
+            letter = next((l for l in (member or {}).get("letters", []) if l.get("id") == target_letter_id), None)
+            if letter:
+                text = ocr_res["text"]
+                letter["paragraphs"] = [p.strip() for p in text.split("\n") if p.strip()]
+                letter["ocrRawText"] = text
+                letter["ocrEnabled"] = True
+                letter["ocrStatus"] = "pending_review"
+                letter["ocrEngine"] = ocr_res.get("engine") or "gemini:owner"
+            save_family_data(data, tree_id)
+            return self._send_json(
+                {"ok": True, "decision": "approve", "ocrEngine": "gemini:owner", "data": data}
+            )
 
     def _handle_post(self):
         parsed = urlparse(self.path)
+        body = self._read_body_json()
+        tree_id = self._req_tree_id(body=body)
+
+        # 0a. Punto 20: Crear un nuevo árbol familiar independiente
+        if parsed.path == "/api/trees":
+            owner_email = (body.get("ownerEmail") or body.get("userEmail") or "").strip().lower()
+            name = (body.get("name") or "").strip()[:80]
+            if not name:
+                return self._send_json({"ok": False, "error": "Ingresá un nombre para el nuevo árbol familiar."}, 400)
+            if not owner_email or owner_email.startswith("codigo:"):
+                return self._send_json(
+                    {"ok": False, "error": "Solo un usuario con cuenta de correo puede crear un nuevo árbol familiar."},
+                    403,
+                )
+
+            slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:32] or "familia"
+            new_id = normalize_tree_id(f"{slug}-{int(time.time()) % 100000}")
+            founder_name = (body.get("founderName") or f"Fundador/a {name}").strip()[:80]
+            founder_role = (body.get("founderRole") or "Fundador/a").strip()[:60]
+            founder_birth = (body.get("founderBirthYear") or "1950").strip()[:30]
+            if is_future_birth_date(founder_birth):
+                return self._send_json(
+                    {"ok": False, "error": "La fecha de nacimiento no puede ser posterior a la fecha actual."},
+                    400,
+                )
+
+            words = founder_name.split()
+            initials = (words[0][0] + words[-1][0]).upper() if len(words) >= 2 else founder_name[:2].upper()
+            founder_id = f"fundador-{new_id}"
+            new_data = {
+                "metadata": {
+                    "treeId": new_id,
+                    "familyName": name,
+                    "ownerEmail": owner_email,
+                    "coEditors": [],
+                    "allowedEmails": [owner_email],
+                    "driveRootFolder": f"Mi Unidad / Archivo_{re.sub(r'[^a-zA-Z0-9]+', '_', name)}",
+                    "accessCodes": [
+                        {
+                            "code": f"{slug[:8].upper()}-2026",
+                            "label": f"Acceso {name}",
+                            "role": "Lector",
+                            "createdAt": now_str(),
+                        }
+                    ],
+                },
+                "members": [
+                    {
+                        "id": founder_id,
+                        "name": founder_name,
+                        "nickname": words[0] if words else founder_name,
+                        "role": founder_role,
+                        "generation": 1,
+                        "branch": "ambas",
+                        "birthYear": founder_birth,
+                        "deathYear": "Presente",
+                        "birthPlace": (body.get("founderBirthPlace") or "Argentina").strip(),
+                        "occupation": "Integrante fundador",
+                        "x": 380,
+                        "y": 140,
+                        "spouseId": None,
+                        "partnerships": [],
+                        "parentIds": [],
+                        "avatarColor": "#3B6978",
+                        "avatarInitials": initials,
+                        "bio": f"Integrante inicial del árbol {name}.",
+                        "milestones": [{"year": founder_birth, "event": "Inicio del archivo familiar."}],
+                        "letters": [],
+                        "photos": [],
+                        "videos": [],
+                    }
+                ],
+                "pendingApprovals": [],
+                "historyLog": [
+                    {
+                        "id": f"log-{int(time.time() * 1000)}",
+                        "timestamp": now_str(),
+                        "actorEmail": owner_email,
+                        "actorRole": "Propietario",
+                        "category": "permissions_changed",
+                        "summary": f"Creó el árbol familiar '{name}'",
+                        "details": f"Integrante inicial: {founder_name}",
+                    }
+                ],
+                "readerComments": [],
+            }
+            save_family_data(new_data, new_id)
+            trees = load_trees_index()
+            entry = {"id": new_id, "name": name, "ownerEmail": owner_email, "createdAt": now_str()}
+            trees.append(entry)
+            save_trees_index(trees)
+            return self._send_json(
+                {
+                    "ok": True,
+                    "tree": entry,
+                    "trees": trees,
+                    "data": sanitize_public_family_data(new_data, owner_email),
+                }
+            )
+
+        # 0b. Punto 20: Vincular un pariente del árbol actual con otro árbol familiar
+        if parsed.path == "/api/family/link-tree":
+            user_email = (body.get("userEmail") or "").strip().lower()
+            data = load_family_data(tree_id)
+            if not self._require_editor(data, user_email):
+                return
+            member = self._find_member_or_404(data, body.get("memberId"))
+            if not member:
+                return
+            action = body.get("action") or "link"  # 'link' | 'unlink'
+            target_tree_id = normalize_tree_id(body.get("targetTreeId"))
+            if target_tree_id == tree_id:
+                return self._send_json({"ok": False, "error": "No podés vincular un árbol consigo mismo."}, 400)
+
+            links = list(member.get("linkedTrees") or [])
+            if action == "unlink":
+                member["linkedTrees"] = [l for l in links if l.get("treeId") != target_tree_id]
+                add_history_entry(
+                    data,
+                    user_email,
+                    "member_edited",
+                    f"Desvinculó el árbol '{target_tree_id}' de {member['name']}",
+                )
+                save_family_data(data, tree_id)
+                return self._send_json({"ok": True, "member": member, "members": data["members"], "historyLog": data["historyLog"]})
+
+            target_data = load_family_data(target_tree_id)
+            target_name = target_data.get("metadata", {}).get("familyName") or target_tree_id
+            target_member_id = (body.get("targetMemberId") or "").strip()
+            relation_note = (body.get("relationNote") or f"Árbol vinculado: {target_name}").strip()[:120]
+
+            link_obj = {
+                "treeId": target_tree_id,
+                "treeName": target_name,
+                "targetMemberId": target_member_id,
+                "relationNote": relation_note,
+            }
+            links = [l for l in links if l.get("treeId") != target_tree_id]
+            links.append(link_obj)
+            member["linkedTrees"] = links
+
+            # Si el usuario también edita el árbol destino y especificó miembro puente, crear enlace recíproco
+            if target_member_id and can_user_edit(target_data, user_email):
+                tgt_m = find_member(target_data, target_member_id)
+                if tgt_m:
+                    cur_name = data.get("metadata", {}).get("familyName") or tree_id
+                    rec_links = [l for l in (tgt_m.get("linkedTrees") or []) if l.get("treeId") != tree_id]
+                    rec_links.append(
+                        {
+                            "treeId": tree_id,
+                            "treeName": cur_name,
+                            "targetMemberId": member["id"],
+                            "relationNote": f"Árbol vinculado: {cur_name}",
+                        }
+                    )
+                    tgt_m["linkedTrees"] = rec_links
+                    save_family_data(target_data, target_tree_id)
+
+            add_history_entry(
+                data,
+                user_email,
+                "member_edited",
+                f"Vinculó a {member['name']} con el árbol familiar '{target_name}'",
+                relation_note,
+            )
+            save_family_data(data, tree_id)
+            return self._send_json(
+                {
+                    "ok": True,
+                    "member": member,
+                    "members": data.get("members", []),
+                    "historyLog": data.get("historyLog", []),
+                }
+            )
+
+        # 0c. Punto 18: Borrar contenido multimedia (carta, foto, video, audio) con Papelera y validación del Propietario
+        if parsed.path == "/api/family/delete-media":
+            user_email = (body.get("userEmail") or "").strip().lower()
+            media_type = (body.get("mediaType") or "").strip()
+            media_id = (body.get("mediaId") or "").strip()
+            reason = (body.get("reason") or "Solicitud de borrado de contenido multimedia").strip()
+
+            data = load_family_data(tree_id)
+            role = get_user_role(data, user_email)
+            if role not in ("Propietario", "Co-editor"):
+                return self._send_json({"ok": False, "error": "Sin permiso"}, 403)
+
+            member = self._find_member_or_404(data, body.get("memberId"))
+            if not member:
+                return
+
+            # Verificar existencia del contenido antes de borrar o crear solicitud
+            media_label = None
+            if media_type == "letter":
+                obj = next((l for l in member.get("letters", []) if l.get("id") == media_id), None)
+                media_label = obj.get("title") if obj else None
+            elif media_type == "photo":
+                obj = next((p for p in member.get("photos", []) if p.get("id") == media_id), None)
+                media_label = obj.get("title") if obj else None
+            elif media_type == "video":
+                obj = next((v for v in member.get("videos", []) if v.get("id") == media_id), None)
+                media_label = obj.get("title") if obj else None
+            elif media_type == "bio_audio":
+                media_label = member.get("bioAudioTitle") or ("Audio de biografía" if member.get("bioAudioUrl") else None)
+            elif media_type == "letter_audio":
+                obj = next((l for l in member.get("letters", []) if l.get("id") == media_id and l.get("customAudioUrl")), None)
+                media_label = (obj.get("customAudioTitle") or f"Audio de {obj.get('title')}") if obj else None
+
+            if not media_label:
+                return self._send_json({"ok": False, "error": "Contenido multimedia no encontrado"}, 404)
+
+            type_names = {
+                "letter": "carta",
+                "photo": "fotografía",
+                "video": "video",
+                "bio_audio": "audio de biografía",
+                "letter_audio": "audio de carta",
+            }
+            type_lbl = type_names.get(media_type, "archivo")
+
+            if role == "Propietario":
+                remove_media_from_member(member, media_type, media_id)
+                add_history_entry(
+                    data,
+                    user_email,
+                    "media_deleted",
+                    f"Envió a la papelera {type_lbl} '{media_label}' de {member['name']}",
+                    f"Motivo: {reason}",
+                )
+                save_family_data(data, tree_id)
+                return self._send_json({"ok": True, "status": "deleted", "data": data})
+
+            pending = data.setdefault("pendingApprovals", [])
+            already = next(
+                (
+                    r
+                    for r in pending
+                    if r.get("type") == "delete_media"
+                    and r.get("targetMemberId") == member["id"]
+                    and r.get("mediaType") == media_type
+                    and r.get("mediaId") == media_id
+                ),
+                None,
+            )
+            if not already:
+                pending.insert(
+                    0,
+                    {
+                        "id": f"req-media-{int(time.time() * 1000)}",
+                        "type": "delete_media",
+                        "targetMemberId": member["id"],
+                        "targetMemberName": member["name"],
+                        "mediaType": media_type,
+                        "mediaTypeLabel": type_lbl,
+                        "mediaId": media_id,
+                        "mediaTitle": media_label,
+                        "requestedBy": user_email,
+                        "requestedByRole": "Co-editor",
+                        "reason": reason,
+                        "createdAt": now_str(),
+                    },
+                )
+                add_history_entry(
+                    data,
+                    user_email,
+                    "approval_requested",
+                    f"Solicitó al propietario borrar {type_lbl} '{media_label}' de {member['name']}",
+                    f"Motivo indicado por el co-editor: {reason}",
+                )
+                save_family_data(data, tree_id)
+
+            return self._send_json({"ok": True, "status": "pending_approval", "data": data})
 
         # 1. Gestión de Permisos (Propietario gestiona todo; Co-editores gestionan Lectores)
         if parsed.path == "/api/family/permissions":
-            body = self._read_body_json()
             requester = (body.get("requesterEmail") or "").strip().lower()
             action_desc = body.get("actionDesc") or "Actualizó la lista de accesos del lienzo"
-            data = load_family_data()
+            data = load_family_data(tree_id)
             meta = data.setdefault("metadata", {})
             owner = (meta.get("ownerEmail") or "martin.alvarez@gmail.com").lower()
             role = get_user_role(data, requester)
@@ -729,36 +1875,31 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 meta["allowedEmails"] = final_allowed
 
             add_history_entry(data, requester, "permissions_changed", action_desc)
-            save_family_data(data)
+            save_family_data(data, tree_id)
             return self._send_json(
                 {"ok": True, "metadata": meta, "historyLog": data.get("historyLog", [])}
             )
 
         # 2. Guardar posiciones en el lienzo
         if parsed.path == "/api/family/positions":
-            body = self._read_body_json()
-            user_email = body.get("userEmail")
-            data = load_family_data()
-            if not can_user_edit(data, user_email):
-                return self._send_json({"ok": False, "error": "Modo solo lectura"}, 403)
-
+            data = load_family_data(tree_id)
+            if not self._require_editor(data, body.get("userEmail"), "Modo solo lectura"):
+                return
             positions = body.get("positions", {})
             for member in data.get("members", []):
                 mid = member.get("id")
                 if mid in positions:
                     member["x"] = round(float(positions[mid]["x"]))
                     member["y"] = round(float(positions[mid]["y"]))
-            save_family_data(data)
+            save_family_data(data, tree_id)
             return self._send_json({"ok": True, "updated": len(positions)})
 
         # 3. Ordenar geométricamente el tablero SIN borrar parientes nuevos
         if parsed.path == "/api/family/tidy":
-            body = self._read_body_json()
             user_email = (body.get("userEmail") or "").strip()
-            data = load_family_data()
-            if not can_user_edit(data, user_email):
-                return self._send_json({"ok": False, "error": "Modo solo lectura"}, 403)
-
+            data = load_family_data(tree_id)
+            if not self._require_editor(data, user_email, "Modo solo lectura"):
+                return
             tidy_family_layout(data.get("members", []))
             add_history_entry(
                 data,
@@ -767,24 +1908,66 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 "Ordenó y alineó automáticamente las tarjetas del lienzo",
                 f"Se organizaron los {len(data.get('members', []))} familiares conservando todos los datos.",
             )
-            save_family_data(data)
+            save_family_data(data, tree_id)
             return self._send_json({"ok": True, "data": data})
 
-        # 4. Preprocesamiento + OCR local para Cartas Manuscritas o Impresas
-        if parsed.path == "/api/ocr":
-            body = self._read_body_json()
-            data_url = body.get("dataUrl")
-            result = preprocess_image_for_ocr(data_url)
-            status = 200 if result.get("ok") else 400
-            return self._send_json(result, status)
+        # 4. Preprocesamiento + OCR se atiende en _handle_post_ocr() fuera de DATA_LOCK
+        # 4b. Solicitar OCR IA en la nube al Propietario (para Co-editores sin clave BYOK)
+        if parsed.path == "/api/family/request-cloud-ocr":
+            user_email = (body.get("userEmail") or "").strip().lower()
+            data = load_family_data(tree_id)
+            if not self._require_editor(data, user_email):
+                return
+            member = self._find_member_or_404(data, body.get("memberId"))
+            if not member:
+                return
+            letter_id = body.get("letterId")
+            letter = next((l for l in member.get("letters", []) if l.get("id") == letter_id), None)
+            if not letter:
+                return self._send_json({"ok": False, "error": "Carta no encontrada"}, 404)
+            if not (letter.get("scanImageUrl") or letter.get("enhancedScanUrl")):
+                return self._send_json(
+                    {"ok": False, "error": "Esta carta no tiene una imagen escaneada para procesar con IA."},
+                    400,
+                )
+            reason = (body.get("reason") or "Transcripción manuscrita con Google Gemini en la nube").strip()
+            pending = data.setdefault("pendingApprovals", [])
+            already = next(
+                (r for r in pending if r.get("type") == "cloud_ocr" and r.get("targetLetterId") == letter_id),
+                None,
+            )
+            if not already:
+                pending.insert(
+                    0,
+                    {
+                        "id": f"req-ocr-{int(time.time() * 1000)}",
+                        "type": "cloud_ocr",
+                        "targetMemberId": member["id"],
+                        "targetMemberName": member["name"],
+                        "targetLetterId": letter_id,
+                        "targetLetterTitle": letter.get("title") or "Carta manuscrita",
+                        "requestedBy": user_email,
+                        "requestedByRole": get_user_role(data, user_email),
+                        "reason": reason,
+                        "createdAt": now_str(),
+                    },
+                )
+                add_history_entry(
+                    data,
+                    user_email,
+                    "approval_requested",
+                    f"Solicitó autorización al propietario para OCR IA en la nube de la carta '{letter.get('title')}'",
+                    f"Familiar: {member['name']} · {reason}",
+                )
+                save_family_data(data, tree_id)
+            return self._send_json({"ok": True, "status": "pending_approval", "data": data})
 
         # 5. Subida unificada de Material al Drive del Propietario / YouTube / Audios / Cartas + OCR
         if parsed.path == "/api/family/upload":
-            body = self._read_body_json()
             user_email = (body.get("userEmail") or "").strip()
-            data = load_family_data()
-            if not can_user_edit(data, user_email):
-                return self._send_json({"ok": False, "error": "Sin permiso de edición"}, 403)
+            data = load_family_data(tree_id)
+            if not self._require_editor(data, user_email):
+                return
 
             member_id = body.get("memberId")
             media_type = body.get("mediaType")
@@ -792,9 +1975,17 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             year_or_date = (body.get("date") or "Archivo").strip()
             description = (body.get("description") or "").strip()
             data_url = body.get("dataUrl")
+            file_name = (body.get("fileName") or "").strip()
+            external_doc_url = (body.get("externalDocUrl") or "").strip()
             audio_data_url = body.get("audioDataUrl")
             youtube_upload = bool(body.get("youtubeUpload", True))
             paper_type = body.get("paperType") or "aged-cream"
+
+            if external_doc_url and not re.match(r"^https?://", external_doc_url, re.IGNORECASE):
+                return self._send_json(
+                    {"ok": False, "error": "El enlace externo debe comenzar con https:// o http://"},
+                    400,
+                )
 
             ocr_enabled = bool(body.get("ocrEnabled", False))
             ocr_status = body.get("ocrStatus") or ("manual" if description else "image_only")
@@ -805,18 +1996,16 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     body.get("enhancedDataUrl"), "drive_cartas", f"ocr-{member_id}"
                 )
 
-            target_member = next(
-                (m for m in data.get("members", []) if m.get("id") == member_id), None
-            )
+            target_member = self._find_member_or_404(data, member_id)
             if not target_member:
-                return self._send_json({"ok": False, "error": "Familiar no encontrado"}, 404)
+                return
 
             drive_root = data.get("metadata", {}).get(
                 "driveRootFolder", "Mi Unidad / Archivo_Familiar_Alvarez_Conti"
             )
 
             if media_type == "photo":
-                local_url, size_kb = save_data_url_file(data_url, "drive_fotos", f"foto-{member_id}")
+                local_url, size_kb = save_data_url_file(data_url, "drive_fotos", f"foto-{member_id}", file_name)
                 photo_obj = {
                     "id": f"foto-{int(time.time() * 1000)}",
                     "title": title,
@@ -837,7 +2026,10 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 )
 
             elif media_type == "letter":
-                local_url, size_kb = save_data_url_file(data_url, "drive_cartas", f"carta-{member_id}")
+                is_image_upload = bool(data_url and data_url.lower().startswith("data:image/"))
+                local_url, size_kb = save_data_url_file(
+                    data_url, "drive_cartas", f"carta-{member_id}", file_name
+                )
                 custom_audio_url, audio_kb = save_data_url_file(
                     audio_data_url, "drive_audios", f"carta-audio-{member_id}"
                 )
@@ -849,17 +2041,20 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     "id": f"carta-{int(time.time() * 1000)}",
                     "title": title,
                     "date": year_or_date,
-                    "location": "Subida a Google Drive",
+                    "location": "Documento enlazado" if external_doc_url and not local_url else "Subida a Google Drive",
                     "paperType": paper_type,
                     "inkColor": "#251e19",
-                    "scanImageUrl": local_url,
+                    "scanImageUrl": local_url if is_image_upload else None,
+                    "documentUrl": local_url if (local_url and not is_image_upload) else None,
+                    "documentName": file_name or (Path(local_url).name if local_url and not is_image_upload else ""),
+                    "externalDocUrl": external_doc_url or None,
                     "enhancedScanUrl": enhanced_scan_url,
                     "customAudioUrl": custom_audio_url,
                     "customAudioSizeKB": audio_kb or 0,
                     "ocrEnabled": ocr_enabled,
                     "ocrStatus": ocr_status,
                     "ocrRawText": ocr_raw_text,
-                    "drivePath": f"{drive_root}/Cartas/{target_member['name']}/{title}.jpg",
+                    "drivePath": f"{drive_root}/Cartas/{target_member['name']}/{file_name or (title + '.jpg')}",
                     "driveSizeKB": size_kb or 18,
                     "paragraphs": paragraphs,
                     "uploadedBy": user_email,
@@ -873,11 +2068,12 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     else ""
                 )
                 audio_tag = " + Audio original" if custom_audio_url else ""
+                doc_tag = " + Enlace externo" if external_doc_url else ""
                 add_history_entry(
                     data,
                     user_email,
                     "media_uploaded",
-                    f"Subió carta '{title}' ({year_or_date}){ocr_tag}{audio_tag}",
+                    f"Subió carta/documento '{title}' ({year_or_date}){ocr_tag}{audio_tag}{doc_tag}",
                     f"Familiar: {target_member['name']} · {len(paragraphs)} párrafo(s)",
                 )
 
@@ -958,36 +2154,31 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     f"Familiar: {target_member['name']}",
                 )
 
-            save_family_data(data)
+            save_family_data(data, tree_id)
             return self._send_json(
                 {"ok": True, "member": target_member, "historyLog": data.get("historyLog", [])}
             )
 
         # 5b. Corregir y/o Aprobar texto OCR de una carta existente
         if parsed.path == "/api/family/update-letter-ocr":
-            body = self._read_body_json()
             user_email = (body.get("userEmail") or "").strip()
-            data = load_family_data()
-            if not can_user_edit(data, user_email):
-                return self._send_json({"ok": False, "error": "Sin permiso de edición"}, 403)
+            data = load_family_data(tree_id)
+            if not self._require_editor(data, user_email):
+                return
 
-            member_id = body.get("memberId")
-            letter_id = body.get("letterId")
-            text = (body.get("text") or "").strip()
-            ocr_status = body.get("ocrStatus") or "approved"
-
-            target_member = next(
-                (m for m in data.get("members", []) if m.get("id") == member_id), None
-            )
+            target_member = self._find_member_or_404(data, body.get("memberId"))
             if not target_member:
-                return self._send_json({"ok": False, "error": "Familiar no encontrado"}, 404)
+                return
 
+            letter_id = body.get("letterId")
             target_letter = next(
                 (l for l in target_member.get("letters", []) if l.get("id") == letter_id), None
             )
             if not target_letter:
                 return self._send_json({"ok": False, "error": "Carta no encontrada"}, 404)
 
+            text = (body.get("text") or "").strip()
+            ocr_status = body.get("ocrStatus") or "approved"
             paragraphs = [p.strip() for p in text.split("\n") if p.strip()]
             target_letter["paragraphs"] = paragraphs
             target_letter["ocrStatus"] = ocr_status
@@ -1002,18 +2193,63 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 f"{estado_lbl} transcripción OCR de la carta '{target_letter.get('title')}'",
                 f"Familiar: {target_member['name']} · {len(paragraphs)} párrafo(s)",
             )
-            save_family_data(data)
+            save_family_data(data, tree_id)
             return self._send_json(
                 {"ok": True, "member": target_member, "historyLog": data.get("historyLog", [])}
             )
 
+        # 5c. Punto 9: Añadir o modificar información de una fotografía existente
+        if parsed.path == "/api/family/update-photo":
+            user_email = (body.get("userEmail") or "").strip()
+            data = load_family_data(tree_id)
+            if not self._require_editor(data, user_email):
+                return
+
+            target_member = self._find_member_or_404(data, body.get("memberId"))
+            if not target_member:
+                return
+
+            photo_id = body.get("photoId")
+            photo = next((p for p in target_member.get("photos", []) if p.get("id") == photo_id), None)
+            if not photo:
+                return self._send_json({"ok": False, "error": "Fotografía no encontrada"}, 404)
+
+            new_title = (body.get("title") or "").strip()
+            if not new_title:
+                return self._send_json({"ok": False, "error": "El título de la fotografía no puede estar vacío."}, 400)
+            new_year = (body.get("year") or "").strip()
+            new_caption = (body.get("caption") or "").strip()
+
+            photo["title"] = new_title
+            if new_year:
+                photo["year"] = new_year
+            photo["caption"] = new_caption
+            photo["updatedBy"] = user_email
+            photo["updatedAt"] = now_str()
+
+            add_history_entry(
+                data,
+                user_email,
+                "media_edited",
+                f"Actualizó información de la fotografía '{new_title}' ({photo.get('year', '')})",
+                f"Familiar: {target_member['name']} · {new_caption[:120]}",
+            )
+            save_family_data(data, tree_id)
+            return self._send_json(
+                {
+                    "ok": True,
+                    "member": target_member,
+                    "photo": photo,
+                    "historyLog": data.get("historyLog", []),
+                }
+            )
+
         # 6. Crear o actualizar un familiar (con foto circular de retrato si se envía avatarDataUrl)
         if parsed.path == "/api/family/member":
-            body = self._read_body_json()
             user_email = (body.get("userEmail") or "").strip()
-            data = load_family_data()
-            if not can_user_edit(data, user_email):
-                return self._send_json({"ok": False, "error": "Sin permiso de edición"}, 403)
+            data = load_family_data(tree_id)
+            if not self._require_editor(data, user_email):
+                return
 
             updated_member = body.get("member")
             children_ids = body.get("childrenIds", [])
@@ -1023,6 +2259,16 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             updated_member["id"] = re.sub(r"[^a-zA-Z0-9_-]", "", str(updated_member["id"]))[:64]
             if not updated_member["id"]:
                 return self._send_json({"ok": False, "error": "ID de familiar inválido"}, 400)
+
+            # Punto 14: Impedir fecha de nacimiento posterior a la fecha actual
+            if is_future_birth_date(updated_member.get("birthYear")):
+                return self._send_json(
+                    {
+                        "ok": False,
+                        "error": "No se puede agregar ni guardar un familiar con fecha de nacimiento posterior a la fecha actual.",
+                    },
+                    400,
+                )
 
             if avatar_data_url:
                 avatar_url, _ = save_data_url_file(
@@ -1044,7 +2290,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 f"Rama: {updated_member.get('branch')} · Origen: {updated_member.get('birthPlace')}",
             )
 
-            save_family_data(data)
+            save_family_data(data, tree_id)
             return self._send_json(
                 {
                     "ok": True,
@@ -1054,23 +2300,20 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 }
             )
 
-        # 6. Eliminar familiar o solicitar Validación del Propietario (si es Co-editor)
+        # 6b. Eliminar familiar o solicitar Validación del Propietario (si es Co-editor)
         if parsed.path == "/api/family/delete-member":
-            body = self._read_body_json()
             user_email = (body.get("userEmail") or "").strip().lower()
             target_id = body.get("memberId")
             reason = (body.get("reason") or "Solicitud de eliminación desde el lienzo").strip()
 
-            data = load_family_data()
+            data = load_family_data(tree_id)
             role = get_user_role(data, user_email)
             if role not in ("Propietario", "Co-editor"):
                 return self._send_json({"ok": False, "error": "Sin permiso"}, 403)
 
-            target_member = next(
-                (m for m in data.get("members", []) if m.get("id") == target_id), None
-            )
+            target_member = self._find_member_or_404(data, target_id)
             if not target_member:
-                return self._send_json({"ok": False, "error": "Familiar no encontrado"}, 404)
+                return
 
             # Si es el Propietario, elimina de forma directa
             if role == "Propietario":
@@ -1082,14 +2325,8 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     f"Eliminó directamente al familiar {removed['name']} ({removed['role']})",
                     f"Motivo: {reason}",
                 )
-                save_family_data(data)
-                return self._send_json(
-                    {
-                        "ok": True,
-                        "status": "deleted",
-                        "data": data,
-                    }
-                )
+                save_family_data(data, tree_id)
+                return self._send_json({"ok": True, "status": "deleted", "data": data})
 
             # Si es Co-editor, crea una solicitud de validación pendiente para el Propietario
             pending = data.setdefault("pendingApprovals", [])
@@ -1116,62 +2353,14 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     f"Solicitó autorización al propietario para eliminar a {target_member['name']} ({target_member['role']})",
                     f"Motivo indicado por el co-editor: {reason}",
                 )
-                save_family_data(data)
+                save_family_data(data, tree_id)
 
-            return self._send_json(
-                {
-                    "ok": True,
-                    "status": "pending_approval",
-                    "data": data,
-                }
-            )
+            return self._send_json({"ok": True, "status": "pending_approval", "data": data})
 
-        # 7. Resolver solicitud de validación (Exclusivo para el Propietario)
-        if parsed.path == "/api/family/resolve-approval":
-            body = self._read_body_json()
-            user_email = (body.get("userEmail") or "").strip().lower()
-            req_id = body.get("requestId")
-            decision = body.get("decision")  # 'approve' | 'reject'
-
-            data = load_family_data()
-            if get_user_role(data, user_email) != "Propietario":
-                return self._send_json(
-                    {"ok": False, "error": "Solo el propietario puede aprobar o rechazar decisiones."},
-                    403,
-                )
-
-            pending = data.get("pendingApprovals", [])
-            req_obj = next((r for r in pending if r.get("id") == req_id), None)
-            if not req_obj:
-                return self._send_json({"ok": False, "error": "Solicitud no encontrada"}, 404)
-
-            data["pendingApprovals"] = [r for r in pending if r.get("id") != req_id]
-
-            if decision == "approve":
-                removed = remove_member_from_tree(data, req_obj["targetMemberId"])
-                member_label = removed["name"] if removed else req_obj["targetMemberName"]
-                add_history_entry(
-                    data,
-                    user_email,
-                    "approval_resolved",
-                    f"✅ Aprobó la solicitud de {req_obj['requestedBy']} y eliminó a {member_label}",
-                    f"Motivo original: {req_obj.get('reason', '')}",
-                )
-            else:
-                add_history_entry(
-                    data,
-                    user_email,
-                    "approval_resolved",
-                    f"❌ Rechazó la solicitud de {req_obj['requestedBy']} para eliminar a {req_obj['targetMemberName']}",
-                    "El familiar se mantiene en el árbol.",
-                )
-
-            save_family_data(data)
-            return self._send_json({"ok": True, "decision": decision, "data": data})
+        # 7. Resolver solicitud de validación se atiende en _handle_post_resolve_approval() fuera de DATA_LOCK
 
         # 8. Comentarios y sugerencias de lectores para editores/co-editores
         if parsed.path == "/api/family/comments":
-            body = self._read_body_json()
             author_name = (body.get("authorName") or "Familiar Lector").strip()[:80]
             author_email = (body.get("authorEmail") or "").strip()[:120]
             member_id = (body.get("memberId") or "").strip()[:64]
@@ -1181,8 +2370,8 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             if not message:
                 return self._send_json({"ok": False, "error": "El mensaje no puede estar vacío."}, 400)
 
-            data = load_family_data()
-            member_obj = next((m for m in data.get("members", []) if m.get("id") == member_id), None)
+            data = load_family_data(tree_id)
+            member_obj = find_member(data, member_id)
             comment_obj = {
                 "id": f"cmt-{int(time.time() * 1000)}",
                 "authorName": author_name,
@@ -1204,26 +2393,23 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 f"Dejó sugerencia ({category}) sobre {comment_obj['memberName']}",
                 message[:120],
             )
-            save_family_data(data)
+            save_family_data(data, tree_id)
             return self._send_json(
                 {"ok": True, "comment": comment_obj, "readerComments": data.get("readerComments", [])}
             )
 
-        # 9. Resolver o descartar comentarios de lectores (Solo Propietario o Co-editor)
+        # 9. Resolver o descartar sugerencias de lectores (Punto 12: registra decisiones de Co-editores; oculta las del Propietario)
         if parsed.path == "/api/family/comments/resolve":
-            body = self._read_body_json()
             user_email = (body.get("userEmail") or "").strip().lower()
             comment_id = body.get("commentId")
             action = body.get("action") or "resolved"  # 'resolved' | 'dismiss'
 
-            data = load_family_data()
-            if not can_user_edit(data, user_email):
-                return self._send_json(
-                    {"ok": False, "error": "Solo editores y co-editores pueden gestionar sugerencias."},
-                    403,
-                )
+            data = load_family_data(tree_id)
+            if not self._require_editor(data, user_email, "Solo editores y co-editores pueden gestionar sugerencias."):
+                return
 
             comments = data.get("readerComments", [])
+            target_cmt = next((c for c in comments if c.get("id") == comment_id), None)
             if action == "dismiss":
                 data["readerComments"] = [c for c in comments if c.get("id") != comment_id]
             else:
@@ -1232,18 +2418,38 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                         c["status"] = "resolved"
                         c["resolvedBy"] = user_email
                         c["resolvedAt"] = now_str()
-            save_family_data(data)
-            return self._send_json({"ok": True, "readerComments": data.get("readerComments", [])})
+
+            if target_cmt and get_user_role(data, user_email) == "Co-editor":
+                author_lbl = target_cmt.get("authorName") or target_cmt.get("authorEmail") or "Lector"
+                member_lbl = target_cmt.get("memberName") or "General del árbol"
+                cat_lbl = target_cmt.get("category") or "Sugerencia"
+                msg_excerpt = (target_cmt.get("message") or "")[:120]
+                verb = "🗑️ Eliminó la sugerencia de" if action == "dismiss" else "✅ Marcó como resuelta la sugerencia de"
+                add_history_entry(
+                    data,
+                    user_email,
+                    "comment_resolved",
+                    f"{verb} {author_lbl} sobre {member_lbl}",
+                    f"({cat_lbl}) {msg_excerpt}",
+                )
+
+            save_family_data(data, tree_id)
+            return self._send_json(
+                {
+                    "ok": True,
+                    "readerComments": data.get("readerComments", []),
+                    "historyLog": data.get("historyLog", []),
+                }
+            )
 
         # 10. Verificación alternativa con Código de Invitación / PIN (sin cuenta de Google)
         if parsed.path == "/api/family/auth-code":
-            body = self._read_body_json()
             code = (body.get("code") or "").strip().upper()
             name = (body.get("name") or "").strip() or "Familiar Invitado"
             if not code:
                 return self._send_json({"ok": False, "error": "Ingresá un código familiar o PIN."}, 400)
 
-            data = load_family_data()
+            data = load_family_data(tree_id)
             codes = data.get("metadata", {}).get("accessCodes", [])
             found = next((c for c in codes if (c.get("code") or "").strip().upper() == code), None)
             if not found:
@@ -1264,10 +2470,9 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
 
         # 11. Gestión de Códigos de Invitación para parientes sin Google (Solo Propietario / Co-editor)
         if parsed.path == "/api/family/access-codes":
-            body = self._read_body_json()
             user_email = (body.get("userEmail") or "").strip().lower()
             action = body.get("action") or "create"  # 'create' | 'delete'
-            data = load_family_data()
+            data = load_family_data(tree_id)
             role = get_user_role(data, user_email)
             if role not in ("Propietario", "Co-editor"):
                 return self._send_json({"ok": False, "error": "Sin permisos administrativos."}, 403)
@@ -1303,7 +2508,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 "permissions_changed",
                 f"{'Eliminó' if action == 'delete' else 'Creó'} código de acceso familiar ({body.get('code', '')})",
             )
-            save_family_data(data)
+            save_family_data(data, tree_id)
             return self._send_json({"ok": True, "accessCodes": meta["accessCodes"], "historyLog": data.get("historyLog", [])})
 
         return self._send_json({"ok": False, "error": "Ruta no encontrada"}, 404)

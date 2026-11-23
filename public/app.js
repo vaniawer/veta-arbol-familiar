@@ -59,10 +59,32 @@ const state = {
 
   // Archivo temporal seleccionado en el modal de subida
   pendingUploadDataUrl: null,
+  pendingUploadFileName: "",
   pendingUploadAudioDataUrl: null,
   pendingEnhancedScanUrl: null,
   ocrStatus: "manual",
   ocrRawText: "",
+
+  // Visor de fotografía en tamaño completo con zoom (Punto 9 & 17)
+  lightbox: {
+    memberId: null,
+    photoId: null,
+    scale: 1,
+    baseW: 0,
+    baseH: 0,
+    pinchStartDist: 0,
+    pinchStartScale: 1,
+    dragging: false,
+    dragStartX: 0,
+    dragStartY: 0,
+    scrollStartL: 0,
+    scrollStartT: 0
+  },
+
+  // Soporte multi-árbol y vínculos entre familias (Punto 20)
+  currentTreeId: "default",
+  previousTree: null,
+  availableTrees: [],
 
   // Grabación de audio en vivo (Android / iOS / PC)
   mediaRecorder: null,
@@ -112,6 +134,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   registerServiceWorker();
   setupAuthEvents();
   setupSidebarAndToolbarEvents();
+  setupViewsDrawer();
+  setupMultiTreeUI();
   setupCanvasInteractions();
   setupDrawerEvents();
   setupPermissionsModal();
@@ -120,11 +144,16 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupUploadModal();
   setupOcrReviewModal();
   setupCommentsModals();
+  setupPhotoLightbox();
   setupDatePickers();
   setupAvatarCropper();
   setupMemberModal();
 
+  const urlTree = new URLSearchParams(window.location.search).get("tree");
+  if (urlTree) state.currentTreeId = urlTree.trim().toLowerCase();
+
   await fetchFamilyTree();
+  await fetchTreesList();
   await checkUrlInviteCode();
   updateRoleUI();
   updateTouchModeUI();
@@ -173,17 +202,164 @@ function getMemberVoiceConfig(member) {
   };
 }
 
-function addLocalHistoryEntry(category, summary, details = "") {
-  const role = isCurrentUserOwner() ? "Propietario" : canCurrentUserEdit() ? "Co-editor" : "Lector";
-  state.historyLog.unshift({
-    id: `log-${Date.now()}`,
-    timestamp: nowFormatted(),
-    actorEmail: state.currentUserEmail,
-    actorRole: role,
-    category,
-    summary,
-    details
+async function apiPost(path, payload = {}, opts = {}) {
+  try {
+    const base = {
+      ...(payload.userEmail === undefined ? { userEmail: state.currentUserEmail } : {}),
+      ...(payload.treeId === undefined ? { treeId: state.currentTreeId || "default" } : {}),
+      ...payload
+    };
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(base)
+    });
+    const json = await res.json().catch(() => ({ ok: false, error: "Respuesta inválida del servidor." }));
+    if (!res.ok || json.ok === false) {
+      const msg = json.error || `Error HTTP ${res.status}`;
+      if (opts.silent !== true) showToast(`⚠️ ${msg}`);
+      return { ok: false, status: res.status, error: msg };
+    }
+    return json;
+  } catch (_) {
+    if (opts.silent !== true) showToast("⚠️ Sin conexión con el servidor. Intentá nuevamente.");
+    return { ok: false, offline: true, error: "Sin conexión con el servidor." };
+  }
+}
+
+function parseDateParts(rawVal) {
+  const text = String(rawVal || "").trim();
+  if (!text || text.toLowerCase() === "presente") return null;
+  const iso = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (iso) return { y: Number(iso[1]), m: Number(iso[2]), d: Number(iso[3]) };
+  const dmy = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmy) return { y: Number(dmy[3]), m: Number(dmy[2]), d: Number(dmy[1]) };
+  const my = text.match(/^(\d{1,2})[/-](\d{4})$/);
+  if (my) return { y: Number(my[2]), m: Number(my[1]), d: null };
+  const yr = text.match(/\b(\d{4})\b/);
+  return yr ? { y: Number(yr[1]), m: null, d: null } : null;
+}
+
+function formatMemberAge(member) {
+  const birth = parseDateParts(member?.birthYear);
+  if (!birth) return "";
+  const isAlive = !member?.deathYear || String(member.deathYear).trim().toLowerCase() === "presente";
+  const now = new Date();
+  const end = isAlive
+    ? { y: now.getFullYear(), m: now.getMonth() + 1, d: now.getDate() }
+    : parseDateParts(member.deathYear);
+  if (!end) return "";
+
+  let age = end.y - birth.y;
+  if (birth.m && end.m && (end.m < birth.m || (end.m === birth.m && birth.d && end.d && end.d < birth.d))) {
+    age -= 1;
+  }
+  if (age < 0 || age > 130) return "";
+  return isAlive ? `${age} años` : `† ${age} años`;
+}
+
+function formatMemberYearsWithAge(member) {
+  const age = formatMemberAge(member);
+  const base = `${member?.birthYear || "?"} – ${member?.deathYear || "Presente"}`;
+  return age ? `${base} · ${age}` : base;
+}
+
+function isCurrentUserGoogle() {
+  const email = (state.currentUserEmail || "").trim().toLowerCase();
+  return Boolean(email && email.includes("@") && !email.startsWith("codigo:"));
+}
+
+function isFutureBirthDate(rawVal) {
+  const text = String(rawVal || "").trim();
+  if (!text) return false;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const iso = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])) > today;
+
+  const dmy = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmy) return new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1])) > today;
+
+  const my = text.match(/^(\d{1,2})[/-](\d{4})$/);
+  if (my) {
+    const y = Number(my[2]);
+    const m = Number(my[1]);
+    return y > today.getFullYear() || (y === today.getFullYear() && m > today.getMonth() + 1);
+  }
+  const yr = text.match(/\b(\d{4})\b/);
+  return yr ? Number(yr[1]) > today.getFullYear() : false;
+}
+
+function clearFormValidation(formEl) {
+  if (!formEl) return;
+  formEl.querySelector(".form-validation-banner")?.remove();
+  formEl.querySelectorAll(".field-error").forEach((el) => el.classList.remove("field-error"));
+}
+
+function validateFormVisibly(formEl, customChecks = []) {
+  if (!formEl) return true;
+  clearFormValidation(formEl);
+
+  const errors = [];
+  const markError = (el, msg) => {
+    errors.push({ el, msg });
+    if (el) {
+      el.classList.add("field-error");
+      const clearSelf = () => el.classList.remove("field-error");
+      el.addEventListener("input", clearSelf, { once: true });
+      el.addEventListener("change", clearSelf, { once: true });
+    }
+  };
+
+  formEl.querySelectorAll("input, select, textarea").forEach((field) => {
+    if (field.disabled || field.type === "hidden") return;
+    let visibleTarget = field;
+    const isHidden = field.classList.contains("hidden") || field.offsetParent === null;
+    if (isHidden) {
+      // Si el campo de texto está oculto porque está activo su selector de calendario hermano, validarlo igual
+      const siblingDate = field.parentElement?.querySelector('input[type="date"]:not(.hidden)');
+      if (siblingDate && field.required) visibleTarget = siblingDate;
+      else return;
+    }
+
+    const label = field.dataset.label || field.placeholder || "Campo obligatorio";
+    const val = (field.value || "").trim();
+
+    if (field.required && !val) {
+      markError(visibleTarget, `Completá "${label}".`);
+      return;
+    }
+    if (val && field.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) {
+      markError(visibleTarget, `Ingresá un correo válido en "${label}".`);
+    }
+    if (val && field.type === "url" && !/^https?:\/\//i.test(val)) {
+      markError(visibleTarget, `El enlace debe comenzar con https:// o http://.`);
+    }
   });
+
+  customChecks.forEach((chk) => {
+    if (!chk.ok) markError(chk.el, chk.msg);
+  });
+
+  if (errors.length === 0) return true;
+
+  const banner = document.createElement("div");
+  banner.className = "form-validation-banner";
+  banner.setAttribute("role", "alert");
+  banner.innerHTML =
+    `⚠️ Revisá los campos incompletos o inválidos:<ul>` +
+    errors.map((e) => `<li>${escapeHTML(e.msg)}</li>`).join("") +
+    `</ul>`;
+  formEl.prepend(banner);
+
+  const firstEl = errors[0].el || banner;
+  firstEl.scrollIntoView({ behavior: "smooth", block: "center" });
+  if (errors[0].el && typeof errors[0].el.focus === "function") {
+    errors[0].el.focus({ preventScroll: true });
+  }
+  showToast(`⚠️ ${errors[0].msg}`);
+  return false;
 }
 
 /* ==========================================================================
@@ -350,38 +526,130 @@ function renderSidebarRoleSwitcher() {
     .join("");
 }
 
-async function fetchFamilyTree() {
+async function fetchTreesList() {
   try {
-    const res = await fetch(`/api/family?userEmail=${encodeURIComponent(state.currentUserEmail || "")}`);
-    if (!res.ok) throw new Error("API local no disponible");
+    const res = await fetch(`/api/trees?userEmail=${encodeURIComponent(state.currentUserEmail || "")}`);
+    const json = await res.json();
+    if (json.ok && Array.isArray(json.trees)) {
+      state.availableTrees = json.trees;
+      renderTreeSelector();
+    }
+  } catch (_) {}
+}
+
+function renderTreeSelector() {
+  const sel = document.getElementById("sidebar-tree-selector");
+  if (!sel) return;
+  const list = state.availableTrees.length > 0
+    ? state.availableTrees
+    : [{ id: state.currentTreeId, name: getMetadata().familyName || "Familia Álvarez – Conti" }];
+  sel.innerHTML = list
+    .map((t) => {
+      const roTag = t.accessType === "cross_tree_readonly" ? " (👁️ Lectura cruzada)" : "";
+      return `<option value="${escapeHTML(t.id)}" ${t.id === state.currentTreeId ? "selected" : ""}>🌳 ${escapeHTML(t.name)}${roTag}</option>`;
+    })
+    .join("");
+}
+
+function updateTreeBrandBanner() {
+  const meta = getMetadata();
+  const titleText = meta.familyName || "Familia Álvarez – Conti";
+  const sideEl = document.querySelector(".sidebar-title");
+  if (sideEl) sideEl.textContent = titleText;
+  document.title = `🌳 ${titleText}`;
+
+  // Reflejar el árbol activo en la URL sin recargar la página
+  try {
+    const url = new URL(window.location.href);
+    if (state.currentTreeId && state.currentTreeId !== "default") {
+      url.searchParams.set("tree", state.currentTreeId);
+    } else {
+      url.searchParams.delete("tree");
+    }
+    window.history.replaceState(null, "", url.toString());
+  } catch (_) {}
+
+  const banner = document.getElementById("cross-tree-banner");
+  const bannerText = document.getElementById("cross-tree-banner-text");
+  const btnReturn = document.getElementById("btn-return-prev-tree");
+  if (banner) {
+    const showBanner = Boolean(state.previousTree || meta.crossTreeReadOnly);
+    banner.classList.toggle("hidden", !showBanner);
+    if (bannerText) {
+      bannerText.textContent = meta.crossTreeReadOnly
+        ? `👁️ Solo lectura (vínculo familiar) · ${titleText}`
+        : `🌳 Árbol actual: ${titleText}`;
+    }
+    if (btnReturn) {
+      btnReturn.classList.toggle("hidden", !state.previousTree);
+      if (state.previousTree) btnReturn.textContent = `↩️ Volver a ${state.previousTree.name}`;
+    }
+  }
+}
+
+async function switchToTree(targetTreeId, targetMemberId = "", savePrevious = true) {
+  const cleanId = (targetTreeId || "default").trim().toLowerCase();
+  if (cleanId === state.currentTreeId && !targetMemberId) return;
+  if (savePrevious && cleanId !== state.currentTreeId) {
+    state.previousTree = {
+      id: state.currentTreeId,
+      name: getMetadata().familyName || "Árbol anterior"
+    };
+  }
+  state.currentTreeId = cleanId;
+  state.selectedMemberId = null;
+  state.focusMemberId = targetMemberId || null;
+  closeMemberDrawer();
+  await fetchFamilyTree(targetMemberId);
+  await fetchTreesList();
+  if (targetMemberId && state.members.some((m) => m.id === targetMemberId)) {
+    if (state.viewMode === "canvas") flyToMember(targetMemberId);
+    else {
+      state.focusMemberId = targetMemberId;
+      renderFocusView();
+      openMemberDrawer(targetMemberId);
+    }
+  } else {
+    fitTreeToScreen(true);
+  }
+  showToast(`🌳 Árbol cargado: ${getMetadata().familyName || cleanId}`);
+}
+
+async function fetchFamilyTree(presetFocusId = null) {
+  try {
+    const res = await fetch(
+      `/api/family?treeId=${encodeURIComponent(state.currentTreeId || "default")}&userEmail=${encodeURIComponent(state.currentUserEmail || "")}`
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      if (res.status === 403 && errJson.error) {
+        showToast(`⛔ ${errJson.error}`);
+        return;
+      }
+      throw new Error("API local no disponible");
+    }
     const data = await res.json();
     state.familyData = data;
     state.members = data.members || [];
     state.pendingApprovals = data.pendingApprovals || [];
     state.historyLog = data.historyLog || [];
     state.readerComments = data.readerComments || [];
-    if (!state.focusMemberId && state.members.length > 0) {
+    if (presetFocusId && state.members.some((m) => m.id === presetFocusId)) {
+      state.focusMemberId = presetFocusId;
+    } else if ((!state.focusMemberId || !state.members.some((m) => m.id === state.focusMemberId)) && state.members.length > 0) {
       state.focusMemberId = state.members[0].id;
     }
     ensurePositiveCanvasCoordinates();
+    updateTreeBrandBanner();
     renderAll();
   } catch (err) {
-    if (window.FALLBACK_FAMILY_DATA) {
+    if (window.FALLBACK_FAMILY_DATA && state.currentTreeId === "default") {
       state.familyData = JSON.parse(JSON.stringify(window.FALLBACK_FAMILY_DATA));
       state.members = state.familyData.members || [];
       state.pendingApprovals = state.familyData.pendingApprovals || [];
-      state.historyLog = state.familyData.historyLog || [
-        {
-          id: "log-init-1",
-          timestamp: nowFormatted(),
-          actorEmail: "martin.alvarez@gmail.com",
-          actorRole: "Propietario",
-          category: "permissions_changed",
-          summary: "Creó el lienzo familiar y designó a elena.conti@gmail.com como Co-editora",
-          details: "12 integrantes iniciales cargados en 3 generaciones"
-        }
-      ];
+      state.historyLog = state.familyData.historyLog || [];
       ensurePositiveCanvasCoordinates();
+      updateTreeBrandBanner();
       renderAll();
     } else {
       showToast("Cargando árbol desde caché local...");
@@ -441,146 +709,6 @@ function arePartnersLinked(m1, m2) {
     getMemberPartnerships(m1).some((p) => p.partnerId === m2.id) ||
     getMemberPartnerships(m2).some((p) => p.partnerId === m1.id)
   );
-}
-
-function tidyLayoutLocally() {
-  if (!state.members || state.members.length === 0) return;
-
-  const gens = Array.from(new Set(state.members.map((m) => Number(m.generation ?? 1)))).sort((a, b) => a - b);
-  const byId = Object.fromEntries(state.members.map((m) => [m.id, m]));
-  const branchOrder = { paterna: 0, ambas: 1, materna: 2 };
-
-  gens.forEach((gen, rowIdx) => {
-    const rowY = 110 + rowIdx * 270;
-    const rowMembers = state.members
-      .filter((m) => Number(m.generation ?? 1) === gen)
-      .sort((a, b) => {
-        const ba = branchOrder[a.branch || "paterna"] ?? 1;
-        const bb = branchOrder[b.branch || "paterna"] ?? 1;
-        if (ba !== bb) return ba - bb;
-        return (a.x || 0) - (b.x || 0);
-      });
-
-    const orderedRow = [];
-    const visited = new Set();
-
-    rowMembers.forEach((m) => {
-      if (visited.has(m.id)) return;
-      const mParts = getMemberPartnerships(m);
-      let hub = m;
-      if (mParts.length === 1) {
-        const other = byId[mParts[0].partnerId];
-        if (
-          other &&
-          Number(other.generation ?? 1) === gen &&
-          !visited.has(other.id) &&
-          getMemberPartnerships(other).length > 1
-        ) {
-          hub = other;
-        }
-      }
-
-      const hubParts = [...getMemberPartnerships(hub)].sort((a, b) => (a.order || 1) - (b.order || 1));
-      if (hubParts.length > 1) {
-        const leftPartners = hubParts.filter((p) => p.status === "previous" || p.status === "deceased");
-        const rightPartners = hubParts.filter((p) => p.status !== "previous" && p.status !== "deceased");
-
-        leftPartners.forEach((p) => {
-          const sp = byId[p.partnerId];
-          if (sp && !visited.has(sp.id) && Number(sp.generation ?? 1) === gen) {
-            visited.add(sp.id);
-            orderedRow.push(sp);
-          }
-        });
-        if (!visited.has(hub.id)) {
-          visited.add(hub.id);
-          orderedRow.push(hub);
-        }
-        rightPartners.forEach((p) => {
-          const sp = byId[p.partnerId];
-          if (sp && !visited.has(sp.id) && Number(sp.generation ?? 1) === gen) {
-            visited.add(sp.id);
-            orderedRow.push(sp);
-          }
-        });
-      } else {
-        visited.add(m.id);
-        orderedRow.push(m);
-        if (mParts.length === 1) {
-          const sp = byId[mParts[0].partnerId];
-          if (sp && !visited.has(sp.id) && Number(sp.generation ?? 1) === gen) {
-            visited.add(sp.id);
-            orderedRow.push(sp);
-          }
-        }
-      }
-    });
-
-    const hasParentsInTree =
-      rowIdx > 0 &&
-      orderedRow.some((m) => (m.parentIds || []).some((pid) => Boolean(byId[pid])));
-
-    if (hasParentsInTree) {
-      const groups = [];
-      let idx = 0;
-      while (idx < orderedRow.length) {
-        const curr = orderedRow[idx];
-        const pidsKey = (curr.parentIds || [])
-          .filter((pid) => Boolean(byId[pid]))
-          .sort()
-          .join("--");
-        const grp = [curr];
-        idx++;
-        while (idx < orderedRow.length) {
-          const nxt = orderedRow[idx];
-          const nxtKey = (nxt.parentIds || [])
-            .filter((pid) => Boolean(byId[pid]))
-            .sort()
-            .join("--");
-          if (pidsKey && nxtKey === pidsKey) {
-            grp.push(nxt);
-            idx++;
-          } else if (arePartnersLinked(grp[grp.length - 1], nxt)) {
-            grp.push(nxt);
-            idx++;
-          } else {
-            break;
-          }
-        }
-        groups.push({ pidsKey, grp });
-      }
-
-      let minNextX = 100;
-      groups.forEach(({ pidsKey, grp }) => {
-        const step = 295;
-        const grpSpan = (grp.length - 1) * step;
-        let startX = minNextX;
-        if (pidsKey) {
-          const pids = pidsKey.split("--").filter(Boolean);
-          const parentXs = pids.map((pid) => byId[pid]?.x ?? 200);
-          const centerX = parentXs.reduce((a, b) => a + b, 0) / parentXs.length;
-          startX = Math.round(centerX - grpSpan / 2);
-        }
-        startX = Math.max(minNextX, startX);
-        grp.forEach((memberItem, i) => {
-          memberItem.x = startX + i * step;
-          memberItem.y = rowY;
-        });
-        minNextX = startX + grpSpan + 335;
-      });
-    } else {
-      let curX = orderedRow.length > 5 ? 100 : 240;
-      orderedRow.forEach((m, idx) => {
-        m.x = curX;
-        m.y = rowY;
-        if (idx + 1 < orderedRow.length && arePartnersLinked(m, orderedRow[idx + 1])) {
-          curX += 295;
-        } else {
-          curX += 355;
-        }
-      });
-    }
-  });
 }
 
 /* ==========================================================================
@@ -781,7 +909,7 @@ function renderNodes() {
         <div class="node-info">
           <span class="node-role-pill">${escapeHTML(member.role)}</span>
           <div class="node-name" title="${escapeHTML(member.name)}">${escapeHTML(member.name)}</div>
-          <div class="node-years">${escapeHTML(member.birthYear)} – ${escapeHTML(member.deathYear)}</div>
+          <div class="node-years">${escapeHTML(formatMemberYearsWithAge(member))}</div>
         </div>
       </div>
       <div class="node-occupation" title="${escapeHTML(member.occupation)}">${escapeHTML(member.occupation)}</div>
@@ -954,6 +1082,7 @@ function updateTouchModeUI() {
   const sbIcon = document.getElementById("sidebar-drag-icon");
   const sbLabel = document.getElementById("sidebar-drag-label");
 
+  const viewsDragLbl = document.getElementById("views-drag-status-label");
   if (state.allowCardDrag) {
     pillBtn?.classList.remove("active-pan");
     pillBtn?.classList.add("active-drag");
@@ -961,6 +1090,7 @@ function updateTouchModeUI() {
     if (textEl) textEl.textContent = "Mover Tarjetas";
     if (sbIcon) sbIcon.textContent = "✥";
     if (sbLabel) sbLabel.textContent = "Modo: Mover Tarjetas";
+    if (viewsDragLbl) viewsDragLbl.textContent = "✥ Modo táctil: Mover Tarjetas";
   } else {
     pillBtn?.classList.add("active-pan");
     pillBtn?.classList.remove("active-drag");
@@ -968,6 +1098,7 @@ function updateTouchModeUI() {
     if (textEl) textEl.textContent = "Lienzo";
     if (sbIcon) sbIcon.textContent = "✋";
     if (sbLabel) sbLabel.textContent = "Modo: Mover Mapa";
+    if (viewsDragLbl) viewsDragLbl.textContent = "✋ Modo táctil: Mover Mapa";
   }
 }
 
@@ -1320,7 +1451,7 @@ function openMemberDrawer(memberId) {
 
   document.getElementById("drawer-portrait").innerHTML = renderPortraitSVG(member);
   document.getElementById("drawer-role").textContent = `${member.role} · Nivel ${member.generation}`;
-  document.getElementById("drawer-years").textContent = `${member.birthYear}–${member.deathYear}`;
+  document.getElementById("drawer-years").textContent = formatMemberYearsWithAge(member);
   document.getElementById("drawer-name").textContent = member.name;
   document.getElementById("drawer-nickname").textContent = `“${member.nickname}” · ${member.occupation}`;
 
@@ -1388,9 +1519,12 @@ function renderMemberBioAudio(member) {
     : `🔊 Voz en español generada desde la biografía`;
 
   const uploadBtnHTML = canCurrentUserEdit()
-    ? `<button type="button" id="btn-upload-bio-audio" class="btn-secondary text-[11px] py-1 px-2.5 whitespace-nowrap">
-         🎙️ ${hasCustomAudio ? "Cambiar Audio" : "+ Audio Bio"}
-       </button>`
+    ? `<div class="flex items-center gap-1 shrink-0">
+         <button type="button" id="btn-upload-bio-audio" class="btn-secondary text-[11px] py-1 px-2.5 whitespace-nowrap">
+           🎙️ ${hasCustomAudio ? "Cambiar" : "+ Audio Bio"}
+         </button>
+         ${hasCustomAudio ? `<button type="button" id="btn-delete-bio-audio" class="btn-ghost text-[11px] py-1 px-2 text-red-200" title="Eliminar audio de biografía">🗑️</button>` : ""}
+       </div>`
     : "";
 
   container.innerHTML = `
@@ -1425,6 +1559,10 @@ function renderMemberBioAudio(member) {
 
   container.querySelector("#btn-upload-bio-audio")?.addEventListener("click", () => {
     openUploadModal(member.id, "audio", "bio");
+  });
+
+  container.querySelector("#btn-delete-bio-audio")?.addEventListener("click", () => {
+    requestOrExecuteMediaDeletion(member, "bio_audio", "bio", member.bioAudioTitle || "Audio de biografía");
   });
 }
 
@@ -1495,17 +1633,40 @@ function renderFamilyRelationshipChips(member) {
       });
     });
 
-  if (chips.length === 0) {
+  const linkedTrees = member.linkedTrees || [];
+  const linkedHTML = linkedTrees
+    .map(
+      (lt) =>
+        `<button class="rel-chip chip-current" data-jump-tree="${escapeHTML(lt.treeId)}" data-jump-member="${escapeHTML(lt.targetMemberId || "")}" title="${escapeHTML(lt.relationNote || "Ir al árbol vinculado")}">🌳 Ir a: ${escapeHTML(lt.treeName || lt.treeId)} →</button>`
+    )
+    .join("");
+  const linkActionBtn =
+    canCurrentUserEdit() && state.availableTrees.length > 1
+      ? `<button class="rel-chip" id="btn-open-link-tree-for-member" title="Vincular este familiar con otro árbol familiar">🔗 + Vincular otro árbol</button>`
+      : "";
+
+  if (chips.length === 0 && !linkedHTML && !linkActionBtn) {
     container.innerHTML = `<span style="font-size:12px;color:var(--ink-muted);">Sin vínculos conectados aún.</span>`;
     return;
   }
 
-  container.innerHTML = chips
-    .map((c) => `<button class="rel-chip ${escapeHTML(c.cls || "")}" data-target="${escapeHTML(c.id)}">${escapeHTML(c.label)}</button>`)
-    .join("");
+  container.innerHTML =
+    chips
+      .map((c) => `<button class="rel-chip ${escapeHTML(c.cls || "")}" data-target="${escapeHTML(c.id)}">${escapeHTML(c.label)}</button>`)
+      .join("") +
+    linkedHTML +
+    linkActionBtn;
 
-  container.querySelectorAll(".rel-chip").forEach((btn) => {
+  container.querySelectorAll(".rel-chip[data-target]").forEach((btn) => {
     btn.addEventListener("click", () => flyToMember(btn.dataset.target));
+  });
+
+  container.querySelectorAll("[data-jump-tree]").forEach((btn) => {
+    btn.addEventListener("click", () => switchToTree(btn.dataset.jumpTree, btn.dataset.jumpMember || "", true));
+  });
+
+  container.querySelector("#btn-open-link-tree-for-member")?.addEventListener("click", () => {
+    openLinkTreeModal(member);
   });
 }
 
@@ -1552,16 +1713,36 @@ function renderMemberLetters(member) {
 
         const hasCustomAudio = Boolean(letter.customAudioUrl);
         const paragraphs = letter.paragraphs || [];
+        const emptyNote =
+          letter.documentUrl || letter.externalDocUrl
+            ? "📄 Documento adjunto/enlazado disponible arriba."
+            : "🖼️ Carta guardada como escaneo visual sin transcripción aún.";
         const paragraphsHTML =
           paragraphs.length > 0
             ? paragraphs.map((p, idx) => `<p data-pidx="${idx}">${escapeHTML(p)}</p>`).join("")
-            : `<p style="color:#7c6a58;font-style:italic;font-size:12.5px;">🖼️ Carta guardada como escaneo visual sin transcripción aún.</p>`;
+            : `<p style="color:#7c6a58;font-style:italic;font-size:12.5px;">${emptyNote}</p>`;
 
         const scanImgHTML = letter.scanImageUrl
           ? `<div style="margin-bottom:10px;border-radius:8px;overflow:hidden;border:1px solid #cbbba4;">
                <img src="${escapeHTML(letter.scanImageUrl)}" alt="${escapeHTML(letter.title)}" style="width:100%;max-height:220px;object-fit:cover;display:block;" />
              </div>`
           : "";
+
+        const docLinksHTML =
+          letter.documentUrl || letter.externalDocUrl
+            ? `<div class="flex flex-wrap gap-1.5 mb-2.5">
+                 ${
+                   letter.documentUrl
+                     ? `<a href="${escapeHTML(letter.documentUrl)}" target="_blank" rel="noopener noreferrer" class="btn-secondary text-[11px] py-1 px-2.5" style="text-decoration:none;">📄 ${escapeHTML(letter.documentName || "Abrir archivo adjunto")}</a>`
+                     : ""
+                 }
+                 ${
+                   letter.externalDocUrl
+                     ? `<a href="${escapeHTML(letter.externalDocUrl)}" target="_blank" rel="noopener noreferrer" class="btn-secondary text-[11px] py-1 px-2.5" style="text-decoration:none;">🔗 Abrir documento externo</a>`
+                     : ""
+                 }
+               </div>`
+            : "";
 
         let ocrBadgeHTML = "";
         if (letter.ocrStatus === "approved") {
@@ -1582,6 +1763,19 @@ function renderMemberLetters(member) {
         const attachAudioBtn = canCurrentUserEdit()
           ? `<button class="btn-ghost text-[11px] py-1 px-2" data-attach-audio-letter="${escapeHTML(letter.id)}" title="Subir o grabar audio para esta carta">
                🎙️ Audio
+             </button>`
+          : "";
+
+        const deleteLetterAudioBtn =
+          canCurrentUserEdit() && hasCustomAudio
+            ? `<button class="btn-ghost text-[11px] py-1 px-2 text-red-700" data-delete-letter-audio="${escapeHTML(letter.id)}" title="Borrar solo el audio de esta carta">
+                 🗑️ Audio
+               </button>`
+            : "";
+
+        const deleteLetterBtn = canCurrentUserEdit()
+          ? `<button class="btn-ghost text-[11px] py-1 px-2 text-red-700" data-delete-letter="${escapeHTML(letter.id)}" title="Eliminar carta (Papelera / Validación del Propietario)">
+               🗑️
              </button>`
           : "";
 
@@ -1615,6 +1809,7 @@ function renderMemberLetters(member) {
               </div>
 
               ${scanImgHTML}
+              ${docLinksHTML}
 
               <div class="paper-paragraphs ${state.cursiveMode ? "cursive-mode" : "print-mode"}"
                    id="paragraphs-${escapeHTML(letter.id)}"
@@ -1627,6 +1822,8 @@ function renderMemberLetters(member) {
                 <div class="flex items-center gap-1.5 flex-wrap">
                   ${ocrReviewBtn}
                   ${attachAudioBtn}
+                  ${deleteLetterAudioBtn}
+                  ${deleteLetterBtn}
                   <button class="btn-ghost btn-toggle-font" style="padding:3px 8px;font-size:11px;">
                     ${state.cursiveMode ? "🔤 Imprenta" : "✒️ Manuscrita"}
                   </button>
@@ -1649,6 +1846,20 @@ function renderMemberLetters(member) {
   container.querySelectorAll("[data-attach-audio-letter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       openUploadModal(member.id, "audio", `letter:${btn.dataset.attachAudioLetter}`);
+    });
+  });
+
+  container.querySelectorAll("[data-delete-letter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ltr = letters.find((l) => l.id === btn.dataset.deleteLetter);
+      if (ltr) requestOrExecuteMediaDeletion(member, "letter", ltr.id, ltr.title || "Carta");
+    });
+  });
+
+  container.querySelectorAll("[data-delete-letter-audio]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ltr = letters.find((l) => l.id === btn.dataset.deleteLetterAudio);
+      if (ltr) requestOrExecuteMediaDeletion(member, "letter_audio", ltr.id, ltr.customAudioTitle || `Audio de ${ltr.title}`);
     });
   });
 
@@ -1919,12 +2130,29 @@ function renderMemberPhotos(member) {
 
           return `
             <div class="photo-card">
-              <div class="photo-frame">${visualContent}</div>
+              <div class="photo-frame photo-card-clickable" data-open-photo="${escapeHTML(ph.id)}" title="Tocar para ver en tamaño completo y hacer zoom">
+                ${visualContent}
+              </div>
               <div class="photo-meta">
                 <span>${escapeHTML(ph.title)}</span>
                 <span class="years-badge">${escapeHTML(ph.year)}</span>
               </div>
               <p class="photo-caption">${escapeHTML(ph.caption)}</p>
+              <div class="flex flex-wrap items-center justify-between gap-1.5 mt-2 pt-1.5 border-t border-stone-200/80">
+                <button type="button" class="btn-secondary text-[11px] py-1 px-2" data-open-photo="${escapeHTML(ph.id)}">
+                  🔍 Ver / Zoom
+                </button>
+                <div class="flex items-center gap-1">
+                  <button type="button" class="btn-ghost text-[11px] py-1 px-2" data-edit-photo="${escapeHTML(ph.id)}">
+                    ✏️ Info
+                  </button>
+                  ${
+                    canCurrentUserEdit()
+                      ? `<button type="button" class="btn-ghost text-[11px] py-1 px-2 text-red-700" data-delete-photo="${escapeHTML(ph.id)}" title="Eliminar fotografía">🗑️</button>`
+                      : ""
+                  }
+                </div>
+              </div>
               <div style="margin-top:6px;font-size:11px;color:var(--accent-green);">
                 ☁️ ${escapeHTML(ph.drivePath || `Drive / Fotos / ${member.name}`)} (${escapeHTML(ph.sizeKB || 15)} KB)
               </div>
@@ -1936,6 +2164,295 @@ function renderMemberPhotos(member) {
 
   container.querySelector("#btn-upload-photo-inline")?.addEventListener("click", () => {
     openUploadModal(member.id, "photo");
+  });
+
+  container.querySelectorAll("[data-open-photo]").forEach((el) => {
+    el.addEventListener("click", () => openPhotoLightbox(member.id, el.dataset.openPhoto, false));
+  });
+
+  container.querySelectorAll("[data-edit-photo]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const photoId = el.dataset.editPhoto;
+      if (canCurrentUserEdit()) {
+        openPhotoLightbox(member.id, photoId, true);
+      } else {
+        const photo = photos.find((p) => p.id === photoId);
+        openSubmitCommentModal(member.id, {
+          category: "Información de fotografía",
+          prefill: photo ? `Sobre la fotografía "${photo.title}" (${photo.year || ""}): ` : ""
+        });
+      }
+    });
+  });
+
+  container.querySelectorAll("[data-delete-photo]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const photo = photos.find((p) => p.id === el.dataset.deletePhoto);
+      if (photo) requestOrExecuteMediaDeletion(member, "photo", photo.id, photo.title || "Fotografía");
+    });
+  });
+}
+
+/* ==========================================================================
+   MODAL 9: VISOR DE FOTOGRAFÍAS CON ZOOM EN TODOS LOS BORDES (PUNTOS 9 & 17)
+   ========================================================================== */
+function measureLightboxBaseMedia() {
+  const stage = document.getElementById("lightbox-stage");
+  const media = document.querySelector("#lightbox-media-wrap img, #lightbox-media-wrap svg");
+  if (!stage || !media) return;
+  const maxW = Math.max(220, stage.clientWidth - 24);
+  const maxH = Math.max(180, stage.clientHeight - 24);
+  let natW = 800;
+  let natH = 440;
+  if (media.tagName.toLowerCase() === "img" && media.naturalWidth > 0 && media.naturalHeight > 0) {
+    natW = media.naturalWidth;
+    natH = media.naturalHeight;
+  } else {
+    const vb = (media.getAttribute("viewBox") || "").split(/\s+/).map(Number);
+    if (vb.length === 4 && vb[2] > 0 && vb[3] > 0) {
+      natW = vb[2];
+      natH = vb[3];
+    }
+  }
+  const fit = Math.min(maxW / natW, maxH / natH, 1.5);
+  state.lightbox.baseW = Math.max(120, Math.round(natW * fit));
+  state.lightbox.baseH = Math.max(90, Math.round(natH * fit));
+}
+
+function updateLightboxZoom(nextScale) {
+  const stage = document.getElementById("lightbox-stage");
+  const media = document.querySelector("#lightbox-media-wrap img, #lightbox-media-wrap svg");
+  const resetBtn = document.getElementById("btn-lightbox-zoom-reset");
+  const clamped = Math.max(1, Math.min(4, Number(nextScale) || 1));
+
+  if (media && (!state.lightbox.baseW || !state.lightbox.baseH)) {
+    measureLightboxBaseMedia();
+  }
+
+  // Conservar el centro visible del scroll al cambiar de escala (alcanza 100% de bordes superior e izquierdo)
+  const prevCenterX = stage ? (stage.scrollLeft + stage.clientWidth / 2) / Math.max(1, stage.scrollWidth) : 0.5;
+  const prevCenterY = stage ? (stage.scrollTop + stage.clientHeight / 2) / Math.max(1, stage.scrollHeight) : 0.5;
+
+  state.lightbox.scale = clamped;
+  if (media && state.lightbox.baseW && state.lightbox.baseH) {
+    media.style.width = `${Math.round(state.lightbox.baseW * clamped)}px`;
+    media.style.height = `${Math.round(state.lightbox.baseH * clamped)}px`;
+  }
+  if (resetBtn) resetBtn.textContent = `${Math.round(clamped * 100)}%`;
+
+  if (stage) {
+    if (clamped <= 1.01) {
+      stage.scrollLeft = 0;
+      stage.scrollTop = 0;
+    } else {
+      stage.scrollLeft = Math.max(0, Math.round(prevCenterX * stage.scrollWidth - stage.clientWidth / 2));
+      stage.scrollTop = Math.max(0, Math.round(prevCenterY * stage.scrollHeight - stage.clientHeight / 2));
+    }
+  }
+}
+
+function openPhotoLightbox(memberId, photoId, openEditor = false) {
+  const modal = document.getElementById("modal-photo-lightbox");
+  const member = state.members.find((m) => m.id === memberId);
+  const photo = member?.photos?.find((p) => p.id === photoId);
+  if (!modal || !member || !photo) return;
+
+  state.lightbox.memberId = memberId;
+  state.lightbox.photoId = photoId;
+  state.lightbox.baseW = 0;
+  state.lightbox.baseH = 0;
+  state.lightbox.scale = 1;
+
+  document.getElementById("lightbox-photo-title").textContent = `📷 ${photo.title || "Fotografía"}`;
+  document.getElementById("lightbox-photo-meta").textContent = `${member.name} · ${photo.year || "Sin año"}`;
+  document.getElementById("lightbox-photo-caption").textContent = photo.caption || "";
+
+  const mediaWrap = document.getElementById("lightbox-media-wrap");
+  mediaWrap.innerHTML = photo.imageUrl
+    ? `<img src="${escapeHTML(photo.imageUrl)}" alt="${escapeHTML(photo.title)}" />`
+    : renderVintagePhotoSVG(photo, member);
+
+  const editForm = document.getElementById("form-edit-photo");
+  clearFormValidation(editForm);
+  document.getElementById("edit-photo-title").value = photo.title || "";
+  document.getElementById("edit-photo-year").value = photo.year || "";
+  document.getElementById("edit-photo-caption").value = photo.caption || "";
+  editForm?.classList.toggle("hidden", !(openEditor && canCurrentUserEdit()));
+
+  const btnEditInfo = document.getElementById("btn-lightbox-edit-info");
+  if (btnEditInfo) {
+    btnEditInfo.textContent = canCurrentUserEdit()
+      ? "✏️ Añadir/modificar información"
+      : "💬 Sugerir información de esta foto";
+  }
+  document.getElementById("btn-lightbox-delete-photo")?.classList.toggle("hidden", !canCurrentUserEdit());
+
+  const googleOk = isCurrentUserGoogle();
+  document.getElementById("btn-lightbox-download")?.classList.toggle("hidden", !googleOk);
+  document.getElementById("lightbox-google-only-hint")?.classList.toggle("hidden", googleOk);
+
+  modal.classList.remove("hidden");
+
+  const imgEl = mediaWrap.querySelector("img");
+  const applyInitialFit = () => {
+    measureLightboxBaseMedia();
+    updateLightboxZoom(1);
+  };
+  if (imgEl && !imgEl.complete) {
+    imgEl.addEventListener("load", applyInitialFit, { once: true });
+  } else {
+    requestAnimationFrame(applyInitialFit);
+  }
+}
+
+function setupPhotoLightbox() {
+  const modal = document.getElementById("modal-photo-lightbox");
+  const stage = document.getElementById("lightbox-stage");
+  const editForm = document.getElementById("form-edit-photo");
+  if (!modal) return;
+
+  document.getElementById("btn-close-photo-lightbox")?.addEventListener("click", () => modal.classList.add("hidden"));
+  document.getElementById("btn-lightbox-zoom-in")?.addEventListener("click", () => updateLightboxZoom(state.lightbox.scale + 0.4));
+  document.getElementById("btn-lightbox-zoom-out")?.addEventListener("click", () => updateLightboxZoom(state.lightbox.scale - 0.4));
+  document.getElementById("btn-lightbox-zoom-reset")?.addEventListener("click", () => updateLightboxZoom(1));
+
+  // Zoom con rueda de ratón + arrastre libre en escritorio para alcanzar todos los bordes
+  stage?.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    updateLightboxZoom(state.lightbox.scale + (e.deltaY < 0 ? 0.25 : -0.25));
+  }, { passive: false });
+
+  stage?.addEventListener("mousedown", (e) => {
+    if (state.lightbox.scale <= 1.01) return;
+    state.lightbox.dragging = true;
+    state.lightbox.dragStartX = e.clientX;
+    state.lightbox.dragStartY = e.clientY;
+    state.lightbox.scrollStartL = stage.scrollLeft;
+    state.lightbox.scrollStartT = stage.scrollTop;
+    stage.classList.add("is-dragging");
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!state.lightbox.dragging || !stage) return;
+    stage.scrollLeft = state.lightbox.scrollStartL - (e.clientX - state.lightbox.dragStartX);
+    stage.scrollTop = state.lightbox.scrollStartT - (e.clientY - state.lightbox.dragStartY);
+  });
+
+  window.addEventListener("mouseup", () => {
+    if (state.lightbox.dragging) {
+      state.lightbox.dragging = false;
+      stage?.classList.remove("is-dragging");
+    }
+  });
+
+  stage?.addEventListener("touchstart", (e) => {
+    if (e.touches.length === 2) {
+      state.lightbox.pinchStartDist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      state.lightbox.pinchStartScale = state.lightbox.scale;
+    }
+  }, { passive: true });
+
+  stage?.addEventListener("touchmove", (e) => {
+    if (e.touches.length === 2 && state.lightbox.pinchStartDist > 0) {
+      const dist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      updateLightboxZoom(state.lightbox.pinchStartScale * (dist / state.lightbox.pinchStartDist));
+    }
+  }, { passive: true });
+
+  document.getElementById("btn-lightbox-delete-photo")?.addEventListener("click", async () => {
+    const member = state.members.find((m) => m.id === state.lightbox.memberId);
+    const photo = member?.photos?.find((p) => p.id === state.lightbox.photoId);
+    if (!member || !photo) return;
+    const done = await requestOrExecuteMediaDeletion(member, "photo", photo.id, photo.title || "Fotografía");
+    if (done) modal.classList.add("hidden");
+  });
+
+  document.getElementById("btn-lightbox-edit-info")?.addEventListener("click", () => {
+    const member = state.members.find((m) => m.id === state.lightbox.memberId);
+    const photo = member?.photos?.find((p) => p.id === state.lightbox.photoId);
+    if (!member || !photo) return;
+    if (canCurrentUserEdit()) {
+      editForm?.classList.toggle("hidden");
+      if (!editForm?.classList.contains("hidden")) {
+        editForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    } else {
+      modal.classList.add("hidden");
+      openSubmitCommentModal(member.id, {
+        category: "Información de fotografía",
+        prefill: `Sobre la fotografía "${photo.title}" (${photo.year || ""}): `
+      });
+    }
+  });
+
+  document.getElementById("btn-cancel-edit-photo")?.addEventListener("click", () => {
+    editForm?.classList.add("hidden");
+  });
+
+  editForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!canCurrentUserEdit() || !validateFormVisibly(editForm)) return;
+    const title = document.getElementById("edit-photo-title").value.trim();
+    const year = document.getElementById("edit-photo-year").value.trim();
+    const caption = document.getElementById("edit-photo-caption").value.trim();
+
+    const json = await apiPost("/api/family/update-photo", {
+      memberId: state.lightbox.memberId,
+      photoId: state.lightbox.photoId,
+      title,
+      year,
+      caption
+    });
+    if (!json.ok) return;
+
+    const idx = state.members.findIndex((m) => m.id === state.lightbox.memberId);
+    if (idx !== -1 && json.member) state.members[idx] = json.member;
+    if (json.historyLog) state.historyLog = json.historyLog;
+
+    editForm.classList.add("hidden");
+    openPhotoLightbox(state.lightbox.memberId, state.lightbox.photoId, false);
+    if (state.selectedMemberId === state.lightbox.memberId) {
+      renderMemberPhotos(state.members[idx]);
+    }
+    showToast("💾 Información de la fotografía actualizada y registrada");
+  });
+
+  document.getElementById("btn-lightbox-download")?.addEventListener("click", async () => {
+    if (!isCurrentUserGoogle()) {
+      showToast("🔒 La descarga original está disponible solo para cuentas de Google.");
+      return;
+    }
+    const { memberId, photoId } = state.lightbox;
+    const url = `/api/family/photo-download?treeId=${encodeURIComponent(state.currentTreeId || "default")}&memberId=${encodeURIComponent(memberId)}&photoId=${encodeURIComponent(photoId)}&userEmail=${encodeURIComponent(state.currentUserEmail)}`;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(`⚠️ ${err.error || "No se pudo descargar la fotografía."}`);
+        return;
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get("Content-Disposition") || "";
+      const match = cd.match(/filename="([^"]+)"/);
+      const fname = match ? match[1] : `foto-${photoId}.jpg`;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      await fetchFamilyTree();
+      showToast("⬇️ Fotografía original descargada y registrada en el historial");
+    } catch (_) {
+      showToast("⚠️ Error de conexión al descargar la fotografía.");
+    }
   });
 }
 
@@ -1981,18 +2498,25 @@ function renderMemberVideos(member) {
               ${videoPlayerBody}
               <div class="video-controls-bar">
                 <span>${sourceBadge}</span>
-                ${
-                  isYoutube
-                    ? `<label>
-                         Calidad:
-                         <select style="background:#171310;color:#fff;border:1px solid #55483d;border-radius:5px;padding:2px 6px;font-size:11px;">
-                           <option value="240p">240p (Señal Débil)</option>
-                           <option value="480p" selected>480p (Media)</option>
-                           <option value="720p">720p HD</option>
-                         </select>
-                       </label>`
-                    : `<span style="font-size:11px;color:#cbbba4;">📁 Directo de Drive</span>`
-                }
+                <div class="flex items-center gap-2">
+                  ${
+                    isYoutube
+                      ? `<label>
+                           Calidad:
+                           <select style="background:#171310;color:#fff;border:1px solid #55483d;border-radius:5px;padding:2px 6px;font-size:11px;">
+                             <option value="240p">240p (Señal Débil)</option>
+                             <option value="480p" selected>480p (Media)</option>
+                             <option value="720p">720p HD</option>
+                           </select>
+                         </label>`
+                      : `<span style="font-size:11px;color:#cbbba4;">📁 Directo de Drive</span>`
+                  }
+                  ${
+                    canCurrentUserEdit()
+                      ? `<button type="button" class="btn-ghost text-[11px] py-0.5 px-2 text-red-300" data-delete-video="${escapeHTML(v.id)}" title="Eliminar video">🗑️</button>`
+                      : ""
+                  }
+                </div>
               </div>
             </div>
           `;
@@ -2008,6 +2532,13 @@ function renderMemberVideos(member) {
     btn.addEventListener("click", () => {
       btn.textContent = "⏳ Reproduciendo video...";
       showToast("🎬 Reproducción iniciada");
+    });
+  });
+
+  container.querySelectorAll("[data-delete-video]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const vid = videos.find((v) => v.id === btn.dataset.deleteVideo);
+      if (vid) requestOrExecuteMediaDeletion(member, "video", vid.id, vid.title || "Video");
     });
   });
 }
@@ -2033,7 +2564,7 @@ function renderCompactListView() {
               <div class="node-info">
                 <span class="node-role-pill">${escapeHTML(m.role)}</span>
                 <div class="node-name">${escapeHTML(m.name)}</div>
-                <div class="node-years">${escapeHTML(m.birthYear)} – ${escapeHTML(m.deathYear)}</div>
+                <div class="node-years">${escapeHTML(formatMemberYearsWithAge(m))}</div>
               </div>
             </div>
             <div class="node-occupation">${escapeHTML(m.occupation)}</div>
@@ -2089,7 +2620,7 @@ function renderFocusView() {
       <div class="min-w-0 flex-1">
         ${badgeText ? `<div class="text-[10px] font-bold text-terracotta truncate">${escapeHTML(badgeText)}</div>` : ""}
         <div class="text-xs font-bold text-stone-900 truncate">${escapeHTML(m.name)}</div>
-        <div class="text-[11px] text-stone-500 truncate">${escapeHTML(m.birthYear)} – ${escapeHTML(m.deathYear)}</div>
+        <div class="text-[11px] text-stone-500 truncate">${escapeHTML(formatMemberYearsWithAge(m))}</div>
       </div>
     </button>
   `;
@@ -2121,7 +2652,7 @@ function renderFocusView() {
         <div class="min-w-0 flex-1">
           <span class="role-badge">${escapeHTML(active.role)}</span>
           <h3 class="text-lg font-bold text-stone-900 leading-tight mt-0.5">${escapeHTML(active.name)}</h3>
-          <div class="text-xs text-stone-600">${escapeHTML(active.birthYear)} – ${escapeHTML(active.deathYear)} · ${escapeHTML(active.birthPlace || "")}</div>
+          <div class="text-xs text-stone-600">${escapeHTML(formatMemberYearsWithAge(active))} · ${escapeHTML(active.birthPlace || "")}</div>
         </div>
       </div>
       <p class="text-xs text-stone-700 line-clamp-3 leading-relaxed">${escapeHTML(active.bio || "")}</p>
@@ -2205,12 +2736,153 @@ function switchViewMode(mode) {
   canvasView?.classList.toggle("hidden", mode !== "canvas");
   listView?.classList.toggle("hidden", mode !== "list");
 
+  // Sincronizar botón móvil y segundo menú lateral de vistas (Punto 19)
+  const activeIcon = document.getElementById("btn-views-active-icon");
+  if (activeIcon) activeIcon.textContent = mode === "focus" ? "🎯" : mode === "list" ? "📱" : "🗺️";
+  document.querySelectorAll("[data-drawer-view]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.drawerView === mode);
+  });
+
   if (mode === "focus") renderFocusView();
   else if (mode === "list") renderCompactListView();
   else {
     renderNodes();
     renderMinimap();
   }
+}
+
+/* ==========================================================================
+   PUNTO 19: SEGUNDO MENÚ LATERAL EXCLUSIVO PARA VISTAS
+   ========================================================================== */
+function openViewsDrawer() {
+  closeSidebarMenu();
+  document.getElementById("views-drawer")?.classList.remove("hidden");
+  document.getElementById("views-backdrop")?.classList.remove("hidden");
+}
+
+function closeViewsDrawer() {
+  document.getElementById("views-drawer")?.classList.add("hidden");
+  document.getElementById("views-backdrop")?.classList.add("hidden");
+}
+
+function setupViewsDrawer() {
+  document.getElementById("btn-open-views-drawer")?.addEventListener("click", openViewsDrawer);
+  document.getElementById("btn-close-views-drawer")?.addEventListener("click", closeViewsDrawer);
+  document.getElementById("views-backdrop")?.addEventListener("click", closeViewsDrawer);
+
+  document.querySelectorAll("[data-drawer-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchViewMode(btn.dataset.drawerView);
+      closeViewsDrawer();
+    });
+  });
+
+  document.getElementById("btn-views-fit-tree")?.addEventListener("click", () => {
+    if (state.viewMode !== "canvas") switchViewMode("canvas");
+    fitTreeToScreen(true);
+    closeViewsDrawer();
+  });
+
+  document.getElementById("btn-views-toggle-drag")?.addEventListener("click", () => {
+    toggleCardDragMode();
+    closeViewsDrawer();
+  });
+}
+
+/* ==========================================================================
+   PUNTO 20: GESTIÓN MULTI-ÁRBOL Y VÍNCULOS ENTRE FAMILIAS
+   ========================================================================== */
+function openLinkTreeModal(member) {
+  const modal = document.getElementById("modal-link-tree");
+  const select = document.getElementById("link-tree-target-select");
+  const form = document.getElementById("form-link-tree");
+  if (!modal || !select) return;
+  clearFormValidation(form);
+
+  const others = state.availableTrees.filter((t) => t.id !== state.currentTreeId);
+  if (others.length === 0) {
+    showToast("🌳 Creá primero otro árbol familiar desde el menú ☰ para poder vincularlo.");
+    return;
+  }
+  document.getElementById("link-tree-member-id").value = member.id;
+  document.getElementById("link-tree-member-label").textContent = `Vincular a ${member.name} con otro árbol familiar:`;
+  select.innerHTML = others.map((t) => `<option value="${escapeHTML(t.id)}">🌳 ${escapeHTML(t.name)}</option>`).join("");
+  document.getElementById("link-tree-note").value = "";
+  modal.classList.remove("hidden");
+}
+
+function setupMultiTreeUI() {
+  document.getElementById("sidebar-tree-selector")?.addEventListener("change", (e) => {
+    closeSidebarMenu();
+    switchToTree(e.target.value, "", true);
+  });
+
+  document.getElementById("btn-return-prev-tree")?.addEventListener("click", () => {
+    if (!state.previousTree) return;
+    const prevId = state.previousTree.id;
+    state.previousTree = null;
+    switchToTree(prevId, "", false);
+  });
+
+  const newTreeModal = document.getElementById("modal-new-tree");
+  const newTreeForm = document.getElementById("form-new-tree");
+  document.getElementById("btn-open-new-tree-modal")?.addEventListener("click", () => {
+    closeSidebarMenu();
+    clearFormValidation(newTreeForm);
+    newTreeForm?.reset();
+    newTreeModal?.classList.remove("hidden");
+  });
+  document.getElementById("btn-close-new-tree")?.addEventListener("click", () => newTreeModal?.classList.add("hidden"));
+  document.getElementById("btn-cancel-new-tree")?.addEventListener("click", () => newTreeModal?.classList.add("hidden"));
+
+  newTreeForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const birthInput = document.getElementById("new-tree-founder-birth");
+    const valid = validateFormVisibly(newTreeForm, [
+      {
+        el: birthInput,
+        ok: !isFutureBirthDate(birthInput?.value || ""),
+        msg: "La fecha de nacimiento no puede ser posterior a la fecha actual."
+      }
+    ]);
+    if (!valid) return;
+
+    const json = await apiPost("/api/trees", {
+      name: document.getElementById("new-tree-name").value.trim(),
+      ownerEmail: state.currentUserEmail,
+      founderName: document.getElementById("new-tree-founder-name").value.trim(),
+      founderBirthYear: birthInput.value.trim(),
+      founderRole: document.getElementById("new-tree-founder-role").value.trim() || "Fundador/a"
+    });
+    if (!json.ok || !json.tree) return;
+
+    newTreeModal?.classList.add("hidden");
+    await switchToTree(json.tree.id, "", true);
+    showToast(`🌳 Árbol '${json.tree.name}' creado correctamente`);
+  });
+
+  const linkModal = document.getElementById("modal-link-tree");
+  const linkForm = document.getElementById("form-link-tree");
+  document.getElementById("btn-close-link-tree")?.addEventListener("click", () => linkModal?.classList.add("hidden"));
+  document.getElementById("btn-cancel-link-tree")?.addEventListener("click", () => linkModal?.classList.add("hidden"));
+
+  linkForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!validateFormVisibly(linkForm)) return;
+    const memberId = document.getElementById("link-tree-member-id").value;
+    const targetTreeId = document.getElementById("link-tree-target-select").value;
+    const relationNote = document.getElementById("link-tree-note").value.trim();
+
+    const json = await apiPost("/api/family/link-tree", { memberId, targetTreeId, relationNote });
+    if (!json.ok) return;
+
+    if (json.members) state.members = json.members;
+    if (json.historyLog) state.historyLog = json.historyLog;
+    linkModal?.classList.add("hidden");
+    renderAll();
+    if (state.selectedMemberId === memberId) openMemberDrawer(memberId);
+    showToast("🔗 Árbol familiar vinculado correctamente");
+  });
 }
 
 /* ==========================================================================
@@ -2474,28 +3146,11 @@ function setupSidebarAndToolbarEvents() {
   document.getElementById("btn-reset-layout")?.addEventListener("click", async () => {
     closeSidebarMenu();
     if (!canCurrentUserEdit()) return;
-    try {
-      const res = await fetch("/api/family/tidy", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userEmail: state.currentUserEmail })
-      });
-      const json = await res.json();
-      if (json.ok && json.data) {
-        state.familyData = json.data;
-        state.members = json.data.members || state.members;
-        state.historyLog = json.data.historyLog || state.historyLog;
-      } else {
-        tidyLayoutLocally();
-      }
-    } catch (_) {
-      tidyLayoutLocally();
-      addLocalHistoryEntry(
-        "layout_tidied",
-        "Ordenó y alineó automáticamente las tarjetas del lienzo",
-        `Se organizaron los ${state.members.length} familiares conservando todos los parientes nuevos.`
-      );
-    }
+    const json = await apiPost("/api/family/tidy", {});
+    if (!json.ok || !json.data) return;
+    state.familyData = json.data;
+    state.members = json.data.members || state.members;
+    state.historyLog = json.data.historyLog || state.historyLog;
     renderAll();
     fitTreeToScreen(true);
     showToast(`✨ ${state.members.length} familiares alineados sin borrar datos`);
@@ -2544,7 +3199,9 @@ function setupPermissionsModal() {
     }
     closeSidebarMenu();
     try {
-      const res = await fetch(`/api/family/access-codes?userEmail=${encodeURIComponent(state.currentUserEmail)}`);
+      const res = await fetch(
+        `/api/family/access-codes?treeId=${encodeURIComponent(state.currentTreeId || "default")}&userEmail=${encodeURIComponent(state.currentUserEmail)}`
+      );
       const json = await res.json();
       if (json.ok && Array.isArray(json.accessCodes)) {
         getMetadata().accessCodes = json.accessCodes;
@@ -2557,28 +3214,15 @@ function setupPermissionsModal() {
   const formAccessCode = document.getElementById("form-add-access-code");
   formAccessCode?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!canCurrentUserEdit()) return;
+    if (!canCurrentUserEdit() || !validateFormVisibly(formAccessCode)) return;
     const label = document.getElementById("input-new-code-label").value.trim();
     const code = document.getElementById("input-new-code-pin").value.trim().toUpperCase();
     const role = document.getElementById("input-new-code-role").value;
-    if (!code) return;
 
-    try {
-      const res = await fetch("/api/family/access-codes", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userEmail: state.currentUserEmail, action: "create", code, label, role })
-      });
-      const json = await res.json();
-      if (json.ok) {
-        getMetadata().accessCodes = json.accessCodes;
-        if (json.historyLog) state.historyLog = json.historyLog;
-      }
-    } catch (_) {
-      const codes = getMetadata().accessCodes || [];
-      codes.push({ code, label, role, createdAt: nowFormatted() });
-      getMetadata().accessCodes = codes;
-    }
+    const json = await apiPost("/api/family/access-codes", { action: "create", code, label, role });
+    if (!json.ok) return;
+    getMetadata().accessCodes = json.accessCodes;
+    if (json.historyLog) state.historyLog = json.historyLog;
     formAccessCode.reset();
     renderPermissionsModalContent();
     showToast(`🔑 Código ${code} creado`);
@@ -2600,9 +3244,9 @@ function setupPermissionsModal() {
       showToast("⛔ Solo el Propietario Único puede añadir co-editores.");
       return;
     }
+    if (!validateFormVisibly(formCoEditor)) return;
     const input = document.getElementById("input-new-coeditor");
     const newEmail = input.value.trim().toLowerCase();
-    if (!newEmail) return;
 
     const meta = getMetadata();
     if (newEmail === meta.ownerEmail.toLowerCase()) {
@@ -2625,9 +3269,9 @@ function setupPermissionsModal() {
       showToast("⛔ Solo el Propietario y Co-editores pueden añadir lectores.");
       return;
     }
+    if (!validateFormVisibly(formViewer)) return;
     const input = document.getElementById("input-new-viewer");
     const newEmail = input.value.trim().toLowerCase();
-    if (!newEmail) return;
 
     const meta = getMetadata();
     if (!meta.allowedEmails.includes(newEmail)) meta.allowedEmails.push(newEmail);
@@ -2834,17 +3478,10 @@ function renderPermissionsModalContent() {
       codesList.querySelectorAll("[data-delete-code]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const code = btn.dataset.deleteCode;
-          try {
-            const res = await fetch("/api/family/access-codes", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ userEmail: state.currentUserEmail, action: "delete", code })
-            });
-            const json = await res.json();
-            if (json.ok) meta.accessCodes = json.accessCodes;
-          } catch (_) {
-            meta.accessCodes = (meta.accessCodes || []).filter((c) => c.code !== code);
-          }
+          const json = await apiPost("/api/family/access-codes", { action: "delete", code });
+          if (!json.ok) return;
+          meta.accessCodes = json.accessCodes;
+          if (json.historyLog) state.historyLog = json.historyLog;
           renderPermissionsModalContent();
           showToast(`🗑️ Código ${code} eliminado`);
         });
@@ -2860,23 +3497,10 @@ async function syncPermissionsWithServer(actionDesc = "Actualizó permisos del l
     allowedEmails: meta.allowedEmails,
     actionDesc
   };
-  if (isCurrentUserOwner()) {
-    payload.coEditors = meta.coEditors;
-  }
+  if (isCurrentUserOwner()) payload.coEditors = meta.coEditors;
 
-  try {
-    const res = await fetch("/api/family/permissions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    const json = await res.json();
-    if (json.ok && json.historyLog) {
-      state.historyLog = json.historyLog;
-    }
-  } catch (_) {
-    addLocalHistoryEntry("permissions_changed", actionDesc);
-  }
+  const json = await apiPost("/api/family/permissions", payload);
+  if (json.ok && json.historyLog) state.historyLog = json.historyLog;
 }
 
 /* ==========================================================================
@@ -2922,63 +3546,67 @@ async function requestOrExecuteMemberDeletion(member) {
   }
 }
 
-async function sendDeleteMemberRequest(member, reason) {
-  try {
-    const res = await fetch("/api/family/delete-member", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        userEmail: state.currentUserEmail,
-        memberId: member.id,
-        reason
-      })
-    });
-    const json = await res.json();
-    if (json.ok && json.data) {
-      state.familyData = json.data;
-      state.members = json.data.members || [];
-      state.pendingApprovals = json.data.pendingApprovals || [];
-      state.historyLog = json.data.historyLog || [];
+async function requestOrExecuteMediaDeletion(member, mediaType, mediaId, mediaLabel) {
+  if (!canCurrentUserEdit()) {
+    showToast("👁️ Estás en Modo Solo Lectura.");
+    return false;
+  }
 
-      if (json.status === "deleted") {
-        closeMemberDrawer();
-        renderAll();
-        showToast(`🗑️ ${member.name} fue eliminado del árbol`);
-      } else {
-        renderAll();
-        openMemberDrawer(member.id);
-        showToast(`⚖️ Solicitud enviada al propietario para validar la baja de ${member.name}`);
-      }
-      return;
-    }
-  } catch (_) {
-    if (isCurrentUserOwner()) {
-      state.members = state.members.filter((m) => m.id !== member.id);
-      addLocalHistoryEntry("approval_resolved", `Eliminó directamente a ${member.name} (${member.role})`, reason);
-      closeMemberDrawer();
-      renderAll();
-      showToast(`🗑️ ${member.name} fue eliminado del árbol`);
-    } else {
-      state.pendingApprovals.unshift({
-        id: `req-${Date.now()}`,
-        type: "delete_member",
-        targetMemberId: member.id,
-        targetMemberName: member.name,
-        targetMemberRole: member.role,
-        requestedBy: state.currentUserEmail,
-        requestedByRole: "Co-editor",
-        reason,
-        createdAt: nowFormatted()
-      });
-      addLocalHistoryEntry(
-        "approval_requested",
-        `Solicitó autorización al propietario para eliminar a ${member.name}`,
-        `Motivo: ${reason}`
-      );
-      renderAll();
-      openMemberDrawer(member.id);
-      showToast(`⚖️ Solicitud enviada al propietario para validar la baja de ${member.name}`);
-    }
+  let reason = "";
+  if (isCurrentUserOwner()) {
+    const ok = window.confirm(
+      `👑 Como Propietario, ¿enviar "${mediaLabel}" de ${member.name} a la Papelera (_papelera/) y quitarlo del árbol?`
+    );
+    if (!ok) return false;
+    reason = "Eliminación directa por el propietario (Papelera)";
+  } else {
+    const input = window.prompt(
+      `✍️ Como Co-editor, borrar "${mediaLabel}" requiere decisión final del Propietario (${getMetadata().ownerEmail}).\n\nIndica el motivo:`,
+      "Archivo duplicado o incorrecto"
+    );
+    if (input === null) return false;
+    reason = input.trim() || "Solicitud de co-editor";
+  }
+
+  const json = await apiPost("/api/family/delete-media", {
+    memberId: member.id,
+    mediaType,
+    mediaId,
+    reason
+  });
+  if (!json.ok || !json.data) return false;
+
+  state.familyData = json.data;
+  state.members = json.data.members || [];
+  state.pendingApprovals = json.data.pendingApprovals || [];
+  state.historyLog = json.data.historyLog || [];
+  renderAll();
+  if (state.selectedMemberId === member.id) openMemberDrawer(member.id);
+  showToast(
+    json.status === "deleted"
+      ? `🗑️ "${mediaLabel}" enviado a la Papelera`
+      : `⚖️ Solicitud enviada al propietario para borrar "${mediaLabel}"`
+  );
+  return true;
+}
+
+async function sendDeleteMemberRequest(member, reason) {
+  const json = await apiPost("/api/family/delete-member", { memberId: member.id, reason });
+  if (!json.ok || !json.data) return;
+
+  state.familyData = json.data;
+  state.members = json.data.members || [];
+  state.pendingApprovals = json.data.pendingApprovals || [];
+  state.historyLog = json.data.historyLog || [];
+
+  if (json.status === "deleted") {
+    closeMemberDrawer();
+    renderAll();
+    showToast(`🗑️ ${member.name} fue eliminado del árbol`);
+  } else {
+    renderAll();
+    openMemberDrawer(member.id);
+    showToast(`⚖️ Solicitud enviada al propietario para validar la baja de ${member.name}`);
   }
 }
 
@@ -3000,82 +3628,96 @@ function renderApprovalsModalContent() {
   }
 
   container.innerHTML = pending
-    .map(
-      (req) => `
+    .map((req) => {
+      const isCloudOcr = req.type === "cloud_ocr";
+      const isDeleteMedia = req.type === "delete_media";
+      const badgeHTML = isCloudOcr
+        ? `<span class="role-badge" style="background:#e8f1fb;color:#1d4e89;">☁️ OCR IA Manuscrito (Nube)</span>`
+        : isDeleteMedia
+        ? `<span class="role-badge" style="background:#fff3e0;color:#9a3412;">🗑️ Baja de Archivo (Papelera)</span>`
+        : `<span class="role-badge" style="background:#fdeceb;color:#8f2620;">🗑️ Baja de Pariente</span>`;
+      const summaryHTML = isCloudOcr
+        ? `<strong>${escapeHTML(req.requestedBy)}</strong> solicita procesar con <strong>Google Gemini</strong> la carta <strong>${escapeHTML(req.targetLetterTitle || "Carta")}</strong> de <strong>${escapeHTML(req.targetMemberName)}</strong>.`
+        : isDeleteMedia
+        ? `<strong>${escapeHTML(req.requestedBy)}</strong> solicita enviar a la Papelera (${escapeHTML(req.mediaTypeLabel || "archivo")}) <strong>${escapeHTML(req.mediaTitle || "Contenido")}</strong> de <strong>${escapeHTML(req.targetMemberName)}</strong>.`
+        : `<strong>${escapeHTML(req.requestedBy)}</strong> solicita eliminar a <strong>${escapeHTML(req.targetMemberName)}</strong> (${escapeHTML(req.targetMemberRole)}).`;
+      const reqType = req.type || "delete_member";
+      const approveBtnHTML = isCloudOcr
+        ? `<button class="btn-primary" data-approve-req="${escapeHTML(req.id)}" data-req-type="cloud_ocr">✅ Autorizar y Procesar</button>`
+        : `<button class="btn-primary" style="background:#8f2620;border-color:#8f2620;" data-approve-req="${escapeHTML(req.id)}" data-req-type="${escapeHTML(reqType)}">✅ Aprobar Baja</button>`;
+
+      return `
       <div class="perm-item" style="flex-direction:column;align-items:stretch;gap:8px;padding:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px;">
-          <span class="role-badge" style="background:#fdeceb;color:#8f2620;">🗑️ Baja de Pariente</span>
+          ${badgeHTML}
           <span style="font-size:11px;color:var(--ink-muted);">${escapeHTML(req.createdAt)}</span>
         </div>
-        <div style="font-size:13px;">
-          <strong>${escapeHTML(req.requestedBy)}</strong> solicita eliminar a <strong>${escapeHTML(req.targetMemberName)}</strong> (${escapeHTML(req.targetMemberRole)}).
-        </div>
+        <div style="font-size:13px;">${summaryHTML}</div>
         <div style="font-size:12px;color:var(--ink-secondary);background:#fff;padding:6px 10px;border-radius:6px;border:1px solid var(--border-soft);">
           💬 <strong>Motivo:</strong> ${escapeHTML(req.reason || "Sin motivo especificado")}
         </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;flex-wrap:wrap;">
           ${
             isOwner
-              ? `<button class="btn-ghost" data-reject-req="${escapeHTML(req.id)}">❌ Rechazar</button>
-                 <button class="btn-primary" style="background:#8f2620;border-color:#8f2620;" data-approve-req="${escapeHTML(req.id)}">✅ Aprobar Baja</button>`
+              ? `<button class="btn-ghost" data-reject-req="${escapeHTML(req.id)}" data-req-type="${escapeHTML(reqType)}">❌ Rechazar</button>
+                 ${approveBtnHTML}`
               : `<span style="font-size:11.5px;color:var(--accent-warm);font-weight:600;">⏳ Esperando al Propietario</span>`
           }
         </div>
       </div>
-    `
-    )
+    `;
+    })
     .join("");
 
   container.querySelectorAll("[data-approve-req]").forEach((btn) => {
-    btn.addEventListener("click", () => resolveApprovalRequest(btn.dataset.approveReq, "approve"));
+    btn.addEventListener("click", () => resolveApprovalRequest(btn.dataset.approveReq, "approve", btn.dataset.reqType, btn));
   });
   container.querySelectorAll("[data-reject-req]").forEach((btn) => {
-    btn.addEventListener("click", () => resolveApprovalRequest(btn.dataset.rejectReq, "reject"));
+    btn.addEventListener("click", () => resolveApprovalRequest(btn.dataset.rejectReq, "reject", btn.dataset.reqType, btn));
   });
 }
 
-async function resolveApprovalRequest(requestId, decision) {
+async function resolveApprovalRequest(requestId, decision, reqType = "delete_member", triggerBtn = null) {
   if (!isCurrentUserOwner()) {
     showToast("⛔ Solo el Propietario Único puede aprobar o rechazar esta decisión.");
     return;
   }
 
-  try {
-    const res = await fetch("/api/family/resolve-approval", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        userEmail: state.currentUserEmail,
-        requestId,
-        decision
-      })
-    });
-    const json = await res.json();
-    if (json.ok && json.data) {
-      state.familyData = json.data;
-      state.members = json.data.members || [];
-      state.pendingApprovals = json.data.pendingApprovals || [];
-      state.historyLog = json.data.historyLog || [];
-    }
-  } catch (_) {
-    const reqObj = state.pendingApprovals.find((r) => r.id === requestId);
-    state.pendingApprovals = state.pendingApprovals.filter((r) => r.id !== requestId);
-    if (reqObj && decision === "approve") {
-      state.members = state.members.filter((m) => m.id !== reqObj.targetMemberId);
-      addLocalHistoryEntry("approval_resolved", `✅ Aprobó eliminar a ${reqObj.targetMemberName}`);
-    } else if (reqObj) {
-      addLocalHistoryEntry("approval_resolved", `❌ Rechazó eliminar a ${reqObj.targetMemberName}`);
-    }
+  if (triggerBtn) triggerBtn.disabled = true;
+  if (reqType === "cloud_ocr" && decision === "approve") {
+    showToast("☁️ Procesando carta manuscrita con Google Gemini...");
   }
+
+  const json = await apiPost("/api/family/resolve-approval", { requestId, decision });
+  if (triggerBtn) triggerBtn.disabled = false;
+  if (!json.ok || !json.data) return;
+  state.familyData = json.data;
+  state.members = json.data.members || [];
+  state.pendingApprovals = json.data.pendingApprovals || [];
+  state.historyLog = json.data.historyLog || [];
 
   closeMemberDrawer();
   renderAll();
   renderApprovalsModalContent();
-  showToast(
-    decision === "approve"
-      ? "✅ Eliminación aprobada y ejecutada"
-      : "❌ Solicitud rechazada: el familiar se conserva"
-  );
+  if (reqType === "cloud_ocr") {
+    showToast(
+      decision === "approve"
+        ? "✅ Carta transcrita con Google Gemini (borrador listo en la ficha)"
+        : "❌ Solicitud de OCR nube rechazada (0 consumo)"
+    );
+  } else if (reqType === "delete_media") {
+    showToast(
+      decision === "approve"
+        ? "🗑️ Contenido enviado a la Papelera (_papelera/)"
+        : "❌ Solicitud rechazada: el archivo se conserva"
+    );
+  } else {
+    showToast(
+      decision === "approve"
+        ? "✅ Eliminación aprobada y ejecutada"
+        : "❌ Solicitud rechazada: el familiar se conserva"
+    );
+  }
 }
 
 /* ==========================================================================
@@ -3114,12 +3756,21 @@ function renderHistoryModalContent() {
     if (state.historyFilter === "all") return true;
     if (state.historyFilter === "coeditors") return item.actorRole === "Co-editor";
     if (state.historyFilter === "members") return item.category === "member_added" || item.category === "member_edited";
-    if (state.historyFilter === "media") return item.category === "media_uploaded";
+    if (state.historyFilter === "media") {
+      return (
+        item.category === "media_uploaded" ||
+        item.category === "media_edited" ||
+        item.category === "media_deleted" ||
+        item.category === "photo_downloaded"
+      );
+    }
     if (state.historyFilter === "approvals") {
       return (
         item.category === "approval_requested" ||
         item.category === "approval_resolved" ||
-        item.category === "permissions_changed"
+        item.category === "permissions_changed" ||
+        item.category === "comment_resolved" ||
+        item.category === "comment_added"
       );
     }
     return true;
@@ -3134,24 +3785,33 @@ function renderHistoryModalContent() {
     member_added: "🌳",
     member_edited: "✏️",
     media_uploaded: "📤",
+    media_edited: "✏️",
+    media_deleted: "🗑️",
+    photo_downloaded: "⬇️",
     approval_requested: "⏳",
     approval_resolved: "⚖️",
     permissions_changed: "🔐",
+    comment_added: "💬",
+    comment_resolved: "📬",
     layout_tidied: "✨"
   };
 
   container.innerHTML = list
     .map((item) => {
       const isCoEditor = item.actorRole === "Co-editor";
+      const isViewer = item.actorRole === "Lector";
       const rolePillStyle = isCoEditor
         ? "background:#e3f1ea;color:#27523b;border:1px solid #b6d8c5;"
+        : isViewer
+        ? "background:#e8eef4;color:#2d4a66;border:1px solid #c3d3e2;"
         : "background:#f2e2d2;color:#8c4f30;border:1px solid #dfcaa9;";
+      const roleIcon = isCoEditor ? "✍️ Co-editor" : isViewer ? "👁️ Lector" : "👑 Propietario";
 
       return `
         <div class="perm-item" style="flex-direction:column;align-items:stretch;gap:5px;padding:10px 12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
             <span style="font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:999px;${rolePillStyle}">
-              ${isCoEditor ? "✍️ Co-editor" : "👑 Propietario"} · ${escapeHTML(item.actorEmail)}
+              ${roleIcon} · ${escapeHTML(item.actorEmail)}
             </span>
             <span style="font-size:10.5px;color:var(--ink-muted);">🕒 ${escapeHTML(item.timestamp)}</span>
           </div>
@@ -3193,37 +3853,120 @@ function cleanOcrText(raw) {
     .trim();
 }
 
-async function runHybridOCR(imageDataUrl, onProgress) {
-  let targetImgUrl = imageDataUrl;
-  let enhancedDataUrl = imageDataUrl;
+function getUserGeminiKey() {
+  try {
+    return (localStorage.getItem("arbol_user_gemini_key") || "").trim();
+  } catch (_) {
+    return "";
+  }
+}
+
+function setUserGeminiKey(val) {
+  try {
+    const clean = (val || "").trim();
+    if (clean) localStorage.setItem("arbol_user_gemini_key", clean);
+    else localStorage.removeItem("arbol_user_gemini_key");
+  } catch (_) {}
+}
+
+function formatOcrEngineLabel(engine, isDocument = false, docFormat = "") {
+  if (isDocument && !engine) return `📄 ${String(docFormat || "Documento").toUpperCase()}`;
+  if (!engine) return "Tesseract.js";
+  if (engine.startsWith("ollama:")) return `🖥️ ${engine.split(":")[1] || "Gemma 3"} Local`;
+  if (engine === "gemini:byok") return "🔑 Google Gemini (Tu clave)";
+  if (engine === "gemini:owner") return "☁️ Google Gemini (Propietario)";
+  return engine;
+}
+
+function syncOcrCloudControls() {
+  const isOwner = isCurrentUserOwner();
+  const serverCloudOn = Boolean(getMetadata().cloudOcrEnabled);
+  const byokKey = getUserGeminiKey();
+  const canUseCloudDirectly = isOwner ? serverCloudOn : Boolean(byokKey);
+  const cloudLabel = isOwner ? "☁️ Usar Google Gemini (Nube)" : "🔑 Usar mi Google Gemini (cuota propia)";
+
+  const upWrap = document.getElementById("upload-ocr-cloud-wrap");
+  const upLabel = document.getElementById("upload-ocr-cloud-label");
+  const upToggle = document.getElementById("upload-ocr-cloud-toggle");
+  const byokBox = document.getElementById("upload-byok-box");
+  const byokInput = document.getElementById("input-user-gemini-key");
+
+  if (upWrap) upWrap.classList.toggle("hidden", !canUseCloudDirectly);
+  if (upLabel) upLabel.textContent = cloudLabel;
+  if (upToggle && !canUseCloudDirectly) upToggle.checked = false;
+  if (byokBox) byokBox.classList.toggle("hidden", isOwner || !canCurrentUserEdit());
+  if (byokInput) byokInput.value = byokKey;
+
+  const modWrap = document.getElementById("modal-ocr-cloud-wrap");
+  const modLabel = document.getElementById("modal-ocr-cloud-label");
+  const modToggle = document.getElementById("modal-ocr-cloud-toggle");
+  const btnReqCloud = document.getElementById("btn-modal-request-cloud-ocr");
+
+  if (modWrap) modWrap.classList.toggle("hidden", !canUseCloudDirectly);
+  if (modLabel) modLabel.textContent = cloudLabel;
+  if (modToggle && !canUseCloudDirectly) modToggle.checked = false;
+  if (btnReqCloud) {
+    const showAskOwner = !isOwner && canCurrentUserEdit() && serverCloudOn && !byokKey;
+    btnReqCloud.classList.toggle("hidden", !showAskOwner);
+  }
+}
+
+async function runHybridOCR(fileDataUrl, onProgress, filename = "", useCloud = false) {
+  let targetImgUrl = fileDataUrl;
+  let enhancedDataUrl = null;
   let serverText = "";
 
   try {
-    onProgress?.(15, "Mejorando contraste de tinta...");
+    onProgress?.(15, useCloud ? "Transcribiendo con Google Gemini..." : "Procesando archivo / IA local...");
+    const headers = { "Content-Type": "application/json" };
+    const byokKey = useCloud && !isCurrentUserOwner() ? getUserGeminiKey() : "";
+    if (byokKey) headers["X-User-Gemini-Key"] = byokKey;
+
     const res = await fetch("/api/ocr", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dataUrl: imageDataUrl })
+      headers,
+      body: JSON.stringify({
+        userEmail: state.currentUserEmail,
+        treeId: state.currentTreeId || "default",
+        dataUrl: fileDataUrl,
+        filename,
+        useCloud: Boolean(useCloud)
+      })
     });
     const json = await res.json();
-    if (json.ok) {
-      if (json.enhancedDataUrl) {
-        enhancedDataUrl = json.enhancedDataUrl;
-        targetImgUrl = json.enhancedDataUrl;
-      }
-      if (json.serverOcrUsed && json.serverText) {
-        serverText = json.serverText;
-      }
+    if (!res.ok || json.ok === false) {
+      return {
+        ok: false,
+        text: "",
+        enhancedDataUrl: json.enhancedDataUrl || null,
+        error: json.error || "No se pudo procesar el archivo."
+      };
+    }
+    if (json.enhancedDataUrl) {
+      enhancedDataUrl = json.enhancedDataUrl;
+      targetImgUrl = json.enhancedDataUrl;
+    }
+    if (json.serverOcrUsed) {
+      serverText = json.serverText || "";
+      const engineLabel = formatOcrEngineLabel(json.ocrEngine, json.isDocument, json.docFormat);
+      onProgress?.(100, `Extraído con ${engineLabel}`);
+      return {
+        ok: true,
+        text: serverText,
+        enhancedDataUrl,
+        isDocument: json.isDocument,
+        engine: json.ocrEngine || "server",
+        engineLabel
+      };
     }
   } catch (_) {}
 
-  if (serverText) {
-    onProgress?.(100, "Texto extraído en el servidor");
-    return { ok: true, text: serverText, enhancedDataUrl, engine: "server-tesseract" };
+  if (!targetImgUrl || !targetImgUrl.startsWith("data:image")) {
+    return { ok: false, text: "", enhancedDataUrl, error: "Este archivo no pudo leerse como texto ni como imagen." };
   }
 
   try {
-    onProgress?.(25, "Cargando motor OCR en español...");
+    onProgress?.(25, "Cargando motor OCR básico en español...");
     const Tesseract = await loadTesseractScript();
     const result = await Tesseract.recognize(targetImgUrl, "spa", {
       logger: (m) => {
@@ -3234,8 +3977,8 @@ async function runHybridOCR(imageDataUrl, onProgress) {
       }
     });
     const text = (result?.data?.text || "").trim();
-    onProgress?.(100, text ? "Extracción completada" : "Sin texto claro detectado");
-    return { ok: true, text, enhancedDataUrl, engine: "tesseract.js" };
+    onProgress?.(100, text ? "Extracción completada (Tesseract.js)" : "Sin texto claro detectado");
+    return { ok: true, text, enhancedDataUrl, engine: "tesseract.js", engineLabel: "Tesseract.js" };
   } catch (_) {
     return {
       ok: false,
@@ -3431,20 +4174,45 @@ function setupUploadModal() {
     }
   });
 
+  document.getElementById("btn-save-user-gemini-key")?.addEventListener("click", () => {
+    const val = (document.getElementById("input-user-gemini-key")?.value || "").trim();
+    if (!val) {
+      showToast("⚠️ Pegá tu clave gratuita de Google AI Studio primero.");
+      return;
+    }
+    setUserGeminiKey(val);
+    syncOcrCloudControls();
+    const upToggle = document.getElementById("upload-ocr-cloud-toggle");
+    if (upToggle) upToggle.checked = true;
+    showToast("🔑 Clave guardada solo en tu navegador (consumirá tu propia cuota gratuita)");
+  });
+
+  document.getElementById("btn-clear-user-gemini-key")?.addEventListener("click", () => {
+    setUserGeminiKey("");
+    syncOcrCloudControls();
+    showToast("🗑️ Clave personal eliminada de este navegador");
+  });
+
   btnRunOcr?.addEventListener("click", async () => {
-    if (!state.pendingUploadDataUrl || !state.pendingUploadDataUrl.startsWith("data:image")) {
-      showToast("📷 Primero seleccioná una imagen o fotografía de la carta.");
+    if (!state.pendingUploadDataUrl) {
+      showToast("📄 Primero elegí una imagen, PDF, Word (.doc/.docx), Libre/OpenOffice (.odt) o .txt.");
       return;
     }
 
+    const useCloud = Boolean(document.getElementById("upload-ocr-cloud-toggle")?.checked);
     btnRunOcr.disabled = true;
     ocrProgressWrap?.classList.remove("hidden");
-    setOcrStatusBadge("pending_review", "⏳ Procesando imagen...");
+    setOcrStatusBadge("pending_review", useCloud ? "☁️ Leyendo con Google Gemini..." : "⏳ Extrayendo texto...");
 
-    const res = await runHybridOCR(state.pendingUploadDataUrl, (pct, statusText) => {
-      if (ocrProgressBar) ocrProgressBar.style.width = `${pct}%`;
-      setOcrStatusBadge("pending_review", statusText);
-    });
+    const res = await runHybridOCR(
+      state.pendingUploadDataUrl,
+      (pct, statusText) => {
+        if (ocrProgressBar) ocrProgressBar.style.width = `${pct}%`;
+        setOcrStatusBadge("pending_review", statusText);
+      },
+      state.pendingUploadFileName,
+      useCloud
+    );
 
     btnRunOcr.disabled = false;
     ocrReviewBox?.classList.remove("hidden");
@@ -3453,16 +4221,18 @@ function setupUploadModal() {
       state.pendingEnhancedScanUrl = res.enhancedDataUrl;
       if (enhancedImg) enhancedImg.src = res.enhancedDataUrl;
       enhancedWrap?.classList.remove("hidden");
+    } else {
+      enhancedWrap?.classList.add("hidden");
     }
 
     if (res.text) {
       state.ocrRawText = res.text;
       descInput.value = cleanOcrText(res.text);
-      setOcrStatusBadge("pending_review", "📝 Revisá, corregí y aprobá el texto");
-      showToast("✨ Texto extraído. Corregilo si hace falta y aprobá.");
+      setOcrStatusBadge("pending_review", `📝 ${res.engineLabel || "OCR"} · Revisá y aprobá`);
+      showToast(`✨ Texto extraído (${res.engineLabel || "OCR"}). Corregilo si hace falta y aprobá.`);
     } else {
       setOcrStatusBadge("pending_review", "✍️ Revisión manual asistida");
-      showToast(res.error || "No se detectó texto claro; podés escribirlo viendo la vista realzada.");
+      showToast(res.error || "No se detectó texto claro; podés escribirlo manualmente.");
     }
   });
 
@@ -3484,22 +4254,25 @@ function setupUploadModal() {
   document.getElementById("btn-ocr-skip-text")?.addEventListener("click", () => {
     descInput.value = "";
     setOcrStatusBadge("image_only");
-    showToast("🖼️ Texto omitido: se subirá solo la imagen de la carta");
+    showToast("🖼️ Texto omitido: se subirá solo el archivo");
   });
 
   fileInput?.addEventListener("change", () => {
     const file = fileInput.files && fileInput.files[0];
     if (!file) {
       state.pendingUploadDataUrl = null;
+      state.pendingUploadFileName = "";
       return;
     }
     const maxFileBytes = 18 * 1024 * 1024;
     if (file.size > maxFileBytes) {
       fileInput.value = "";
       state.pendingUploadDataUrl = null;
+      state.pendingUploadFileName = "";
       showToast("⚠️ El archivo supera el límite de 18 MB permitido.");
       return;
     }
+    state.pendingUploadFileName = file.name || "";
     const reader = new FileReader();
     reader.onload = (ev) => {
       state.pendingUploadDataUrl = ev.target.result;
@@ -3535,28 +4308,35 @@ function setupUploadModal() {
       return;
     }
 
-    const memberId = memberSelect.value;
     const mediaType = typeSelect.value;
+    const customChecks = [];
+    if (mediaType === "audio" && !state.pendingUploadDataUrl) {
+      customChecks.push({
+        el: document.getElementById("file-drop-zone"),
+        ok: false,
+        msg: "Grabá un audio o elegí un archivo (.mp3, .wav, .m4a) antes de guardar."
+      });
+    }
+    if (!validateFormVisibly(form, customChecks)) return;
+
+    const memberId = memberSelect.value;
     const title = document.getElementById("upload-title-input").value.trim();
     const date = document.getElementById("upload-date-input").value.trim();
     const description = descInput.value.trim();
     const paperType = document.getElementById("upload-paper-select").value;
+    const externalDocUrl = (document.getElementById("upload-external-doc-url")?.value || "").trim();
     const youtubeUpload = ytToggle.checked;
     const audioTarget = document.getElementById("upload-audio-target")?.value || "bio";
 
-    if (mediaType === "audio" && !state.pendingUploadDataUrl) {
-      showToast("🎙️ Grabá un audio o elegí un archivo (.mp3, .wav, .m4a) antes de guardar.");
-      return;
-    }
-
-    const payload = {
-      userEmail: state.currentUserEmail,
+    const json = await apiPost("/api/family/upload", {
       memberId,
       mediaType,
       title,
       date,
       description,
       paperType,
+      externalDocUrl: mediaType === "letter" ? externalDocUrl : "",
+      fileName: state.pendingUploadFileName,
       youtubeUpload,
       audioTarget,
       ocrEnabled: Boolean(ocrToggle?.checked),
@@ -3565,85 +4345,18 @@ function setupUploadModal() {
       enhancedDataUrl: state.pendingEnhancedScanUrl,
       dataUrl: state.pendingUploadDataUrl,
       audioDataUrl: state.pendingUploadAudioDataUrl
-    };
+    });
+    if (!json.ok) return;
 
-    try {
-      const res = await fetch("/api/family/upload", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      const json = await res.json();
-      if (json.ok && json.member) {
-        const idx = state.members.findIndex((m) => m.id === memberId);
-        if (idx !== -1) state.members[idx] = json.member;
-        if (json.historyLog) state.historyLog = json.historyLog;
-      } else if (json.error) {
-        showToast(`⚠️ ${json.error}`);
-        return;
-      }
-    } catch (_) {
-      const member = state.members.find((m) => m.id === memberId);
-      if (member) {
-        if (mediaType === "photo") {
-          member.photos = member.photos || [];
-          member.photos.push({
-            id: `foto-${Date.now()}`,
-            title,
-            year: date,
-            caption: description,
-            imageUrl: state.pendingUploadDataUrl,
-            sizeKB: 16
-          });
-        } else if (mediaType === "letter") {
-          member.letters = member.letters || [];
-          member.letters.push({
-            id: `carta-${Date.now()}`,
-            title,
-            date,
-            location: "Google Drive del Propietario",
-            paperType,
-            scanImageUrl: state.pendingUploadDataUrl,
-            customAudioUrl: state.pendingUploadAudioDataUrl,
-            ocrEnabled: Boolean(ocrToggle?.checked),
-            ocrStatus: state.ocrStatus,
-            paragraphs: description.split(/\n+/).filter(Boolean)
-          });
-        } else if (mediaType === "audio") {
-          if (audioTarget.startsWith("letter:")) {
-            const lid = audioTarget.split("letter:", 1)[1];
-            const ltr = (member.letters || []).find((l) => l.id === lid);
-            if (ltr) {
-              ltr.customAudioUrl = state.pendingUploadDataUrl;
-              ltr.customAudioTitle = title;
-            }
-          } else {
-            member.bioAudioUrl = state.pendingUploadDataUrl;
-            member.bioAudioTitle = title;
-          }
-        } else if (mediaType === "video") {
-          member.videos = member.videos || [];
-          member.videos.push({
-            id: `vid-${Date.now()}`,
-            title,
-            year: date,
-            duration: "Archivo subido",
-            videoUrl: state.pendingUploadDataUrl,
-            uploadedToYoutube: youtubeUpload,
-            youtubeUnlistedId: youtubeUpload ? `yt-${Date.now()}` : null,
-            description
-          });
-        }
-        addLocalHistoryEntry(
-          "media_uploaded",
-          `Subió ${mediaType} '${title}' para ${member.name}`,
-          `Fecha: ${date}`
-        );
-      }
+    if (json.member) {
+      const idx = state.members.findIndex((m) => m.id === memberId);
+      if (idx !== -1) state.members[idx] = json.member;
     }
+    if (json.historyLog) state.historyLog = json.historyLog;
 
     stopAudioRecordingIfActive();
     state.pendingUploadDataUrl = null;
+    state.pendingUploadFileName = "";
     state.pendingUploadAudioDataUrl = null;
     state.pendingEnhancedScanUrl = null;
     state.ocrRawText = "";
@@ -3679,6 +4392,7 @@ function openUploadModal(defaultMemberId, defaultType = "photo", presetAudioTarg
     showToast("👁️ Estás en Modo Solo Lectura.");
     return;
   }
+  clearFormValidation(document.getElementById("form-upload-media"));
   const meta = getMetadata();
   document.getElementById("upload-owner-label").textContent = meta.ownerEmail;
 
@@ -3691,12 +4405,15 @@ function openUploadModal(defaultMemberId, defaultType = "photo", presetAudioTarg
   updateAudioTargetOptions(select.value || defaultMemberId, presetAudioTarget);
 
   state.pendingUploadDataUrl = null;
+  state.pendingUploadFileName = "";
   state.pendingUploadAudioDataUrl = null;
   state.pendingEnhancedScanUrl = null;
   state.ocrRawText = "";
   setOcrStatusBadge("manual");
 
   document.getElementById("upload-file-input").value = "";
+  const extDocInput = document.getElementById("upload-external-doc-url");
+  if (extDocInput) extDocInput.value = "";
   const letterAudioInput = document.getElementById("upload-letter-audio-input");
   if (letterAudioInput) letterAudioInput.value = "";
   const previewEl = document.getElementById("audio-record-preview");
@@ -3715,6 +4432,7 @@ function openUploadModal(defaultMemberId, defaultType = "photo", presetAudioTarg
   document.getElementById("ocr-enhanced-preview-wrap")?.classList.add("hidden");
 
   updateUploadModalFields();
+  syncOcrCloudControls();
   resetDateFieldMode("btn-toggle-upload-date-mode", "upload-date-input", "upload-date-picker");
   document.getElementById("modal-upload").classList.remove("hidden");
 }
@@ -3736,11 +4454,13 @@ function updateUploadModalFields() {
   videoOpts?.classList.toggle("hidden", mediaType !== "video");
 
   if (mediaType === "letter") {
-    if (fileInput) fileInput.accept = "image/*";
-    if (dropText) dropText.innerHTML = "📷 <strong>Elegir foto o escaneo de la carta (opcional para OCR)</strong>";
-    descLabel.firstChild.textContent = "Transcripción / Texto OCR (opcional; podés corregir o dejar solo imagen):";
+    if (fileInput) fileInput.accept = "image/*,.pdf,.doc,.docx,.odt,.txt";
+    if (dropText) {
+      dropText.innerHTML = "📄 <strong>Elegir imagen, PDF, Word (.doc/.docx), Libre/OpenOffice (.odt) o .txt</strong>";
+    }
+    descLabel.firstChild.textContent = "Transcripción / Texto OCR (opcional; podés corregir o dejar solo archivo/enlace):";
     if (descInput) descInput.required = false;
-    submitBtn.textContent = "☁️ Guardar Carta en Drive";
+    submitBtn.textContent = "☁️ Guardar Carta / Documento";
   } else if (mediaType === "audio") {
     if (fileInput) fileInput.accept = "audio/*";
     if (dropText) dropText.innerHTML = "🎙️ <strong>Elegir archivo de audio (.mp3, .wav, .m4a, .ogg) o grabar abajo</strong>";
@@ -3759,7 +4479,10 @@ function updateUploadModalFields() {
     if (fileInput) fileInput.accept = "image/*";
     if (dropText) dropText.innerHTML = "📷 <strong>Elegir fotografía de tu dispositivo</strong>";
     descLabel.firstChild.textContent = "Epígrafe o historia de la fotografía:";
-    if (descInput) descInput.required = true;
+    if (descInput) {
+      descInput.required = true;
+      descInput.dataset.label = "Epígrafe o historia de la fotografía";
+    }
     submitBtn.textContent = "☁️ Subir Fotografía a Drive";
   }
 }
@@ -3789,12 +4512,13 @@ function setupOcrReviewModal() {
   btnRerun?.addEventListener("click", async () => {
     const member = state.members.find((m) => m.id === state.ocrReviewMemberId);
     const letter = member?.letters?.find((l) => l.id === state.ocrReviewLetterId);
-    const imgSrc = letter?.enhancedScanUrl || letter?.scanImageUrl;
+    const imgSrc = letter?.scanImageUrl || letter?.enhancedScanUrl;
     if (!imgSrc) {
       showToast("⚠️ Esta carta no tiene imagen escaneada adjunta para OCR.");
       return;
     }
 
+    const useCloud = Boolean(document.getElementById("modal-ocr-cloud-toggle")?.checked);
     btnRerun.disabled = true;
     if (progressLabel) progressLabel.textContent = "Cargando imagen...";
     try {
@@ -3805,12 +4529,17 @@ function setupOcrReviewModal() {
         reader.onload = (ev) => resolve(ev.target.result);
         reader.readAsDataURL(blob);
       });
-      const res = await runHybridOCR(dataUrl, (_, msg) => {
-        if (progressLabel) progressLabel.textContent = msg;
-      });
+      const res = await runHybridOCR(
+        dataUrl,
+        (_, msg) => {
+          if (progressLabel) progressLabel.textContent = msg;
+        },
+        "",
+        useCloud
+      );
       if (res.text) {
         textarea.value = cleanOcrText(res.text);
-        if (progressLabel) progressLabel.textContent = "✨ Listo para revisar y aprobar";
+        if (progressLabel) progressLabel.textContent = `✨ ${res.engineLabel || "OCR"} · Listo para revisar y aprobar`;
       } else {
         if (progressLabel) progressLabel.textContent = res.error || "Sin texto detectado";
       }
@@ -3821,37 +4550,36 @@ function setupOcrReviewModal() {
     }
   });
 
+  document.getElementById("btn-modal-request-cloud-ocr")?.addEventListener("click", async () => {
+    const json = await apiPost("/api/family/request-cloud-ocr", {
+      memberId: state.ocrReviewMemberId,
+      letterId: state.ocrReviewLetterId
+    });
+    if (!json.ok || !json.data) return;
+    state.pendingApprovals = json.data.pendingApprovals || [];
+    state.historyLog = json.data.historyLog || [];
+    updateRoleUI();
+    showToast("⚖️ Solicitud enviada al propietario para autorizar OCR en la nube");
+  });
+
   const saveOcrDecision = async (ocrStatus) => {
     const memberId = state.ocrReviewMemberId;
     const letterId = state.ocrReviewLetterId;
     const text = textarea.value.trim();
 
-    try {
-      const res = await fetch("/api/family/update-letter-ocr", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          userEmail: state.currentUserEmail,
-          memberId,
-          letterId,
-          text,
-          ocrStatus
-        })
-      });
-      const json = await res.json();
-      if (json.ok && json.member) {
-        const idx = state.members.findIndex((m) => m.id === memberId);
-        if (idx !== -1) state.members[idx] = json.member;
-        if (json.historyLog) state.historyLog = json.historyLog;
-      }
-    } catch (_) {
-      const member = state.members.find((m) => m.id === memberId);
-      const letter = member?.letters?.find((l) => l.id === letterId);
-      if (letter) {
-        letter.paragraphs = text.split("\n").map((s) => s.trim()).filter(Boolean);
-        letter.ocrStatus = ocrStatus;
-      }
+    const json = await apiPost("/api/family/update-letter-ocr", {
+      memberId,
+      letterId,
+      text,
+      ocrStatus
+    });
+    if (!json.ok) return;
+
+    if (json.member) {
+      const idx = state.members.findIndex((m) => m.id === memberId);
+      if (idx !== -1) state.members[idx] = json.member;
     }
+    if (json.historyLog) state.historyLog = json.historyLog;
 
     modal.classList.add("hidden");
     renderAll();
@@ -3906,16 +4634,19 @@ function openOcrReviewModal(memberId, letterId) {
 
   document.getElementById("ocr-review-textarea").value = (letter.paragraphs || []).join("\n\n");
   document.getElementById("ocr-modal-progress").textContent = "";
+  syncOcrCloudControls();
   document.getElementById("modal-ocr-review").classList.remove("hidden");
 }
 
 /* ==========================================================================
    MODAL 7 & 8: COMENTARIOS Y SUGERENCIAS DE LECTORES (PUNTO 6)
    ========================================================================== */
-function openSubmitCommentModal(presetMemberId = "") {
+function openSubmitCommentModal(presetMemberId = "", opts = {}) {
   const modal = document.getElementById("modal-submit-comment");
+  const form = document.getElementById("form-submit-comment");
   const select = document.getElementById("comment-member-select");
   if (!modal || !select) return;
+  clearFormValidation(form);
 
   select.innerHTML =
     `<option value="">🌳 General del árbol familiar</option>` +
@@ -3927,6 +4658,10 @@ function openSubmitCommentModal(presetMemberId = "") {
   if (authorInput && !authorInput.value) {
     authorInput.value = state.currentDisplayName || state.currentUserEmail || "";
   }
+  const catSelect = document.getElementById("comment-category-select");
+  if (catSelect && opts.category) catSelect.value = opts.category;
+  const msgInput = document.getElementById("comment-message-input");
+  if (msgInput) msgInput.value = opts.prefill || "";
   modal.classList.remove("hidden");
 }
 
@@ -3949,45 +4684,26 @@ function setupCommentsModals() {
   document.getElementById("btn-close-submit-comment")?.addEventListener("click", () => submitModal?.classList.add("hidden"));
   document.getElementById("btn-cancel-submit-comment")?.addEventListener("click", () => submitModal?.classList.add("hidden"));
 
-  document.getElementById("form-submit-comment")?.addEventListener("submit", async (e) => {
+  const formComment = document.getElementById("form-submit-comment");
+  formComment?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!validateFormVisibly(formComment)) return;
     const authorName = document.getElementById("comment-author-input").value.trim();
     const memberId = document.getElementById("comment-member-select").value;
     const category = document.getElementById("comment-category-select").value;
     const message = document.getElementById("comment-message-input").value.trim();
-    if (!message) return;
 
-    try {
-      const res = await fetch("/api/family/comments", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          authorName,
-          authorEmail: state.currentUserEmail,
-          memberId,
-          category,
-          message
-        })
-      });
-      const json = await res.json();
-      if (json.ok && json.readerComments) {
-        state.readerComments = json.readerComments;
-      }
-    } catch (_) {
-      const memberObj = state.members.find((m) => m.id === memberId);
-      state.readerComments.unshift({
-        id: `cmt-${Date.now()}`,
-        authorName,
-        memberId,
-        memberName: memberObj?.name || "General del árbol",
-        category,
-        message,
-        status: "pending",
-        createdAt: nowFormatted()
-      });
-    }
+    const json = await apiPost("/api/family/comments", {
+      authorName,
+      authorEmail: state.currentUserEmail,
+      memberId,
+      category,
+      message
+    });
+    if (!json.ok) return;
+    if (json.readerComments) state.readerComments = json.readerComments;
 
-    document.getElementById("form-submit-comment").reset();
+    formComment.reset();
     submitModal.classList.add("hidden");
     updateRoleUI();
     showToast("📨 Sugerencia enviada a los editores del árbol");
@@ -4015,8 +4731,13 @@ function renderCommentsInbox() {
   }
 
   container.innerHTML = list
-    .map(
-      (c) => `
+    .map((c) => {
+      const hasMember = Boolean(c.memberId && state.members.some((m) => m.id === c.memberId));
+      const navBtn = hasMember
+        ? `<button class="btn-secondary text-[11px] py-1 px-2" data-goto-member="${escapeHTML(c.memberId)}">🎯 Ir al familiar</button>`
+        : `<button class="btn-ghost text-[11px] py-1 px-2" data-goto-map="1">🗺️ Ver mapa</button>`;
+
+      return `
       <div class="perm-item flex-col items-stretch gap-1.5 p-3">
         <div class="flex justify-between items-center gap-2 flex-wrap">
           <span class="role-badge">${escapeHTML(c.category)} · ${escapeHTML(c.memberName)}</span>
@@ -4024,38 +4745,56 @@ function renderCommentsInbox() {
         </div>
         <div class="text-xs font-bold text-stone-800">De: ${escapeHTML(c.authorName)}</div>
         <div class="text-xs text-stone-700 bg-white p-2 rounded border border-stone-200">${escapeHTML(c.message)}</div>
-        <div class="flex justify-end gap-2 mt-1">
-          ${
-            c.status === "resolved"
-              ? `<span class="ocr-badge ocr-badge-approved">✅ Resuelto</span>`
-              : `<button class="btn-secondary text-[11px] py-1 px-2" data-resolve-cmt="${escapeHTML(c.id)}">✅ Marcar resuelto</button>`
-          }
-          <button class="btn-ghost text-[11px] py-1 px-2" data-dismiss-cmt="${escapeHTML(c.id)}">🗑️ Descartar</button>
+        <div class="flex justify-between items-center flex-wrap gap-2 mt-1">
+          <div>${navBtn}</div>
+          <div class="flex items-center gap-1.5">
+            ${
+              c.status === "resolved"
+                ? `<span class="ocr-badge ocr-badge-approved">✅ Resuelto</span>`
+                : `<button class="btn-secondary text-[11px] py-1 px-2" data-resolve-cmt="${escapeHTML(c.id)}">✅ Marcar resuelto</button>`
+            }
+            <button class="btn-ghost text-[11px] py-1 px-2" data-dismiss-cmt="${escapeHTML(c.id)}">🗑️ Descartar</button>
+          </div>
         </div>
       </div>
-    `
-    )
+    `;
+    })
     .join("");
 
-  const handleCommentAction = async (commentId, action) => {
-    try {
-      const res = await fetch("/api/family/comments/resolve", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userEmail: state.currentUserEmail, commentId, action })
-      });
-      const json = await res.json();
-      if (json.ok) state.readerComments = json.readerComments;
-    } catch (_) {
-      if (action === "dismiss") {
-        state.readerComments = state.readerComments.filter((c) => c.id !== commentId);
+  const inboxModal = document.getElementById("modal-comments-inbox");
+
+  container.querySelectorAll("[data-goto-member]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const targetId = b.dataset.gotoMember;
+      inboxModal?.classList.add("hidden");
+      if (state.viewMode === "canvas") {
+        flyToMember(targetId);
+      } else if (state.viewMode === "focus") {
+        state.focusMemberId = targetId;
+        renderFocusView();
+        openMemberDrawer(targetId);
       } else {
-        const tgt = state.readerComments.find((c) => c.id === commentId);
-        if (tgt) tgt.status = "resolved";
+        openMemberDrawer(targetId);
       }
-    }
+    })
+  );
+
+  container.querySelectorAll("[data-goto-map]").forEach((b) =>
+    b.addEventListener("click", () => {
+      inboxModal?.classList.add("hidden");
+      if (state.viewMode !== "canvas") switchViewMode("canvas");
+      fitTreeToScreen(true);
+    })
+  );
+
+  const handleCommentAction = async (commentId, action) => {
+    const json = await apiPost("/api/family/comments/resolve", { commentId, action });
+    if (!json.ok) return;
+    state.readerComments = json.readerComments || [];
+    if (json.historyLog) state.historyLog = json.historyLog;
     updateRoleUI();
     renderCommentsInbox();
+    showToast(action === "dismiss" ? "🗑️ Sugerencia descartada" : "✅ Sugerencia marcada como resuelta");
   };
 
   container.querySelectorAll("[data-resolve-cmt]").forEach((b) =>
@@ -4088,6 +4827,12 @@ function resetDateFieldMode(btnId, textId, dateId) {
 }
 
 function setupDatePickers() {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const birthDateEl = document.getElementById("member-birth-date");
+  if (birthDateEl) birthDateEl.max = todayIso;
+  const deathDateEl = document.getElementById("member-death-date");
+  if (deathDateEl) deathDateEl.max = todayIso;
+
   const bindToggle = (btnId, textId, dateId) => {
     const btn = document.getElementById(btnId);
     const textInput = document.getElementById(textId);
@@ -4128,8 +4873,7 @@ function setupDatePickers() {
 /* ==========================================================================
    RETRATO CIRCULAR CON ENCUADRE FACIAL CENTRADO (PUNTO 5)
    ========================================================================== */
-function drawAvatarCropCanvas() {
-  const canvas = document.getElementById("avatar-crop-canvas");
+function renderAvatarToCanvas(canvas, offsetRatio = 1) {
   if (!canvas || !state.avatarCrop.img) return;
   const ctx = canvas.getContext("2d");
   const img = state.avatarCrop.img;
@@ -4141,15 +4885,17 @@ function drawAvatarCropCanvas() {
   ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
   ctx.clip();
 
-  const baseScale = Math.max(size / img.width, size / img.height);
-  const scale = baseScale * state.avatarCrop.zoom;
+  const scale = Math.max(size / img.width, size / img.height) * state.avatarCrop.zoom;
   const drawW = img.width * scale;
   const drawH = img.height * scale;
-  const x = (size - drawW) / 2 + state.avatarCrop.offsetX;
-  const y = (size - drawH) / 2 + state.avatarCrop.offsetY;
-
+  const x = (size - drawW) / 2 + state.avatarCrop.offsetX * offsetRatio;
+  const y = (size - drawH) / 2 + state.avatarCrop.offsetY * offsetRatio;
   ctx.drawImage(img, x, y, drawW, drawH);
   ctx.restore();
+}
+
+function drawAvatarCropCanvas() {
+  renderAvatarToCanvas(document.getElementById("avatar-crop-canvas"), 1);
 }
 
 function getCroppedAvatarDataUrl() {
@@ -4157,23 +4903,7 @@ function getCroppedAvatarDataUrl() {
   const out = document.createElement("canvas");
   out.width = 240;
   out.height = 240;
-  const ctx = out.getContext("2d");
-  const img = state.avatarCrop.img;
-  const size = 240;
-  const ratio = size / 140;
-
-  ctx.beginPath();
-  ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
-  ctx.clip();
-
-  const baseScale = Math.max(size / img.width, size / img.height);
-  const scale = baseScale * state.avatarCrop.zoom;
-  const drawW = img.width * scale;
-  const drawH = img.height * scale;
-  const x = (size - drawW) / 2 + state.avatarCrop.offsetX * ratio;
-  const y = (size - drawH) / 2 + state.avatarCrop.offsetY * ratio;
-
-  ctx.drawImage(img, x, y, drawW, drawH);
+  renderAvatarToCanvas(out, 240 / 140);
   return out.toDataURL("image/jpeg", 0.88);
 }
 
@@ -4329,7 +5059,7 @@ function setupMemberModal() {
     const currentId = document.getElementById("member-id-input")?.value || "";
     const container = document.getElementById("member-partnerships-list");
     const nextOrder = (container?.querySelectorAll(".partnership-row").length || 0) + 1;
-    appendPartnershipRow({ partnerId: "", order: nextOrder, status: "current" }, currentId);
+    appendPartnershipRow({ partnerId: "", order: nextOrder, status: "current" }, currentId, true);
   });
 
   document.getElementById("btn-close-member-modal")?.addEventListener("click", () => modal.classList.add("hidden"));
@@ -4338,6 +5068,20 @@ function setupMemberModal() {
   form?.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!canCurrentUserEdit()) return;
+
+    const birthInput = document.getElementById("member-birth-input");
+    const birthDateInput = document.getElementById("member-birth-date");
+    const birthYear = birthInput.value.trim();
+    const visibleBirthEl = birthDateInput && !birthDateInput.classList.contains("hidden") ? birthDateInput : birthInput;
+
+    const valid = validateFormVisibly(form, [
+      {
+        el: visibleBirthEl,
+        ok: !isFutureBirthDate(birthYear),
+        msg: "La fecha de nacimiento no puede ser posterior a la fecha actual."
+      }
+    ]);
+    if (!valid) return;
 
     const existingId = document.getElementById("member-id-input").value.trim();
     const isEdit = Boolean(existingId);
@@ -4365,7 +5109,6 @@ function setupMemberModal() {
     const primaryPartnerId = spouseId || partnerships[0]?.partnerId || null;
 
     const avatarColor = document.getElementById("member-color-select").value;
-    const birthYear = document.getElementById("member-birth-input").value.trim();
     const deathYear = document.getElementById("member-death-input").value.trim() || "Presente";
     const birthPlace = document.getElementById("member-place-input").value.trim() || "Argentina";
     const occupation = document.getElementById("member-job-input").value.trim() || "Integrante de la familia";
@@ -4450,70 +5193,15 @@ function setupMemberModal() {
       videos: existingMember?.videos || []
     };
 
-    // Sincronizar nupcias bidireccionalmente en memoria local
-    const partnerMap = Object.fromEntries(partnerships.map((p) => [p.partnerId, p]));
-    state.members.forEach((m) => {
-      if (m.id === memberPayload.id) return;
-      let mParts = [...getMemberPartnerships(m)];
-      if (partnerMap[m.id]) {
-        const pInfo = partnerMap[m.id];
-        const rec = {
-          partnerId: memberPayload.id,
-          order: pInfo.order,
-          status: pInfo.status,
-          period: pInfo.period || ""
-        };
-        const rIdx = mParts.findIndex((mp) => mp.partnerId === memberPayload.id);
-        if (rIdx !== -1) mParts[rIdx] = rec;
-        else mParts.push(rec);
-      } else {
-        mParts = mParts.filter((mp) => mp.partnerId !== memberPayload.id);
-      }
-      m.partnerships = mParts;
-      const mCurr = mParts.find((mp) => mp.status === "current");
-      m.spouseId = mCurr ? mCurr.partnerId : null;
+    const json = await apiPost("/api/family/member", {
+      member: memberPayload,
+      childrenIds,
+      avatarDataUrl
     });
-    childrenIds.forEach((cid) => {
-      const childObj = state.members.find((m) => m.id === cid);
-      if (childObj) {
-        childObj.parentIds = childObj.parentIds || [];
-        if (!childObj.parentIds.includes(memberPayload.id)) {
-          childObj.parentIds.push(memberPayload.id);
-        }
-      }
-    });
+    if (!json.ok) return;
 
-    try {
-      const res = await fetch("/api/family/member", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          userEmail: state.currentUserEmail,
-          member: memberPayload,
-          childrenIds,
-          avatarDataUrl
-        })
-      });
-      const json = await res.json();
-      if (json.ok && json.members) {
-        state.members = json.members;
-        if (json.historyLog) state.historyLog = json.historyLog;
-      } else {
-        const idx = state.members.findIndex((m) => m.id === memberPayload.id);
-        if (idx !== -1) state.members[idx] = memberPayload;
-        else state.members.push(memberPayload);
-      }
-    } catch (_) {
-      if (avatarDataUrl) memberPayload.avatarUrl = avatarDataUrl;
-      const idx = state.members.findIndex((m) => m.id === memberPayload.id);
-      if (idx !== -1) state.members[idx] = memberPayload;
-      else state.members.push(memberPayload);
-      addLocalHistoryEntry(
-        isEdit ? "member_edited" : "member_added",
-        `${isEdit ? "Editó a" : "Agregó a"} ${name} (${role} · Nivel ${generation})`,
-        `Rama: ${branch}`
-      );
-    }
+    if (json.members) state.members = json.members;
+    if (json.historyLog) state.historyLog = json.historyLog;
 
     ensurePositiveCanvasCoordinates();
     await saveNodePositions();
@@ -4526,7 +5214,24 @@ function setupMemberModal() {
   });
 }
 
-function appendPartnershipRow(part = {}, excludeMemberId = "") {
+function enforceSingleCurrentPartnershipRow(activeRow, notify = false) {
+  const container = document.getElementById("member-partnerships-list");
+  if (!container) return;
+  let demoted = false;
+  container.querySelectorAll(".partnership-row").forEach((r) => {
+    if (r === activeRow) return;
+    const sel = r.querySelector(".part-status-select");
+    if (sel && sel.value === "current") {
+      sel.value = "previous";
+      demoted = true;
+    }
+  });
+  if (demoted && notify) {
+    showToast("♡ La nupcia anterior pasó automáticamente a Ex-pareja");
+  }
+}
+
+function appendPartnershipRow(part = {}, excludeMemberId = "", notifyOnDemote = false) {
   const container = document.getElementById("member-partnerships-list");
   if (!container) return;
 
@@ -4562,11 +5267,20 @@ function appendPartnershipRow(part = {}, excludeMemberId = "") {
     <button type="button" class="partnership-remove-btn" title="Quitar vínculo">✕</button>
   `;
 
+  row.querySelector(".part-status-select")?.addEventListener("change", (e) => {
+    if (e.target.value === "current") {
+      enforceSingleCurrentPartnershipRow(row, true);
+    }
+  });
+
   row.querySelector(".partnership-remove-btn")?.addEventListener("click", () => {
     row.remove();
   });
 
   container.appendChild(row);
+  if (statusVal === "current") {
+    enforceSingleCurrentPartnershipRow(row, notifyOnDemote);
+  }
 }
 
 function collectPartnershipsFromModal(existingMember = null) {
@@ -4597,6 +5311,7 @@ function openMemberModal(opts = {}) {
     showToast("👁️ Estás en Modo Solo Lectura.");
     return;
   }
+  clearFormValidation(document.getElementById("form-member"));
   const modal = document.getElementById("modal-member");
   const titleEl = document.getElementById("modal-member-title");
   const member = opts.member || null;

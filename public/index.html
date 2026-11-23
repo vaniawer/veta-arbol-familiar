@@ -7,7 +7,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>Árbol Genealógico · Familia Álvarez – Conti</title>
+  <title>🌳 Familia Álvarez – Conti</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%237C4D33'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='38'%3E%F0%9F%8C%B3%3C/text%3E%3C/svg%3E" />
   <link rel="manifest" href="./manifest.json" />
   <!-- Tailwind CSS para adaptación responsiva multiplataforma Android e iOS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -28,7 +29,7 @@
       };
     }
   </script>
-  <link rel="stylesheet" href="./styles.css?v=10" />
+  <link rel="stylesheet" href="./styles.css?v=14" />
 </head>
 <body>
   <!-- ========================================================================
@@ -110,18 +111,12 @@
        BARRA SUPERIOR ULTRACOMPACTA (1 SOLA FILA EN MÓVIL Y ESCRITORIO)
        ======================================================================== -->
   <header class="topbar">
-    <!-- Botón Menú Hamburguesa + Título corto -->
+    <!-- Botón Menú Hamburguesa -->
     <div class="topbar-left">
       <button id="btn-open-sidebar" class="icon-btn hamburger-btn" aria-label="Abrir menú de configuración" title="Menú, Ramas y Configuración">
         ☰
         <span id="hamburger-badge" class="floating-dot hidden"></span>
       </button>
-      <div class="brand-compact" id="btn-brand-center" title="Toca para encuadrar el árbol">
-        <span class="brand-title-short">Álvarez – Conti</span>
-        <span class="brand-meta-short">
-          <span id="member-count-badge">12</span> · <span id="role-status-badge">👑</span>
-        </span>
-      </div>
     </div>
 
     <!-- Buscador siempre visible y accesible en celular -->
@@ -137,22 +132,33 @@
       <div id="search-results" class="search-dropdown hidden"></div>
     </div>
 
-    <!-- Acciones rápidas por íconos a la derecha -->
+    <!-- Acciones rápidas por íconos a la derecha (escritorio) + botón Vistas (móvil - Punto 19) -->
     <div class="topbar-right">
-      <div class="view-toggle" role="group" aria-label="Cambiar vista">
+      <div class="view-toggle desktop-only-control" role="group" aria-label="Cambiar vista">
         <button id="btn-view-focus" class="view-btn" title="Modo Móvil: Familiar Foco">🎯</button>
         <button id="btn-view-canvas" class="view-btn active" title="Vista Lienzo Interactivo">🗺️</button>
         <button id="btn-view-list" class="view-btn" title="Vista Lista por Generación">📱</button>
       </div>
 
-      <button id="btn-quick-comment" class="icon-btn" title="Dejar sugerencia o corrección">💬</button>
+      <button id="btn-quick-comment" class="icon-btn desktop-only-control" title="Dejar sugerencia o corrección">💬</button>
 
-      <div id="editor-quick-icons" class="editor-quick-icons">
+      <div id="editor-quick-icons" class="editor-quick-icons desktop-only-control">
         <button id="btn-quick-add-member" class="icon-btn primary-icon-btn" title="Agregar nuevo familiar">👤+</button>
         <button id="btn-quick-upload" class="icon-btn secondary-icon-btn" title="Subir foto, carta, audio o video">📤</button>
       </div>
+
+      <!-- Punto 19: Botón compacto exclusivo para abrir el segundo menú lateral de Vistas -->
+      <button id="btn-open-views-drawer" class="icon-btn mobile-views-btn" aria-label="Cambiar vista" title="Abrir menú de vistas">
+        <span id="btn-views-active-icon">🗺️</span>
+      </button>
     </div>
   </header>
+
+  <!-- Banner discreto al navegar por un árbol vinculado (Punto 20) -->
+  <div id="cross-tree-banner" class="cross-tree-banner hidden">
+    <span id="cross-tree-banner-text">🌳 Viendo árbol vinculado</span>
+    <button type="button" id="btn-return-prev-tree" class="btn-secondary text-[11px] py-1 px-2">↩️ Volver</button>
+  </div>
 
   <!-- ========================================================================
        PANEL LATERAL IZQUIERDO DESPLEGABLE (MENÚ HAMBURGUESA ☰)
@@ -163,8 +169,10 @@
       <div class="sidebar-brand">
         <span class="sidebar-crest">🌳</span>
         <div>
-          <div class="sidebar-title">Archivo Álvarez – Conti</div>
-          <div class="sidebar-subtitle">Configuración y Herramientas</div>
+          <div class="sidebar-title">Familia Álvarez – Conti</div>
+          <div class="sidebar-subtitle">
+            <span id="member-count-badge">12</span> integrantes · <span id="role-status-badge">👑</span>
+          </div>
         </div>
       </div>
       <button id="btn-close-sidebar" class="icon-btn" aria-label="Cerrar menú">✕</button>
@@ -189,6 +197,47 @@
         </button>
       </div>
 
+      <!-- Herramientas principales en el menú izquierdo (Punto 19: Comentar, Agregar Pariente y Subir Material) -->
+      <div class="sidebar-section">
+        <div class="sidebar-section-label">⚡ Acciones Rápidas</div>
+        <div class="sidebar-menu-links mb-2">
+          <button id="btn-open-submit-comment" class="sidebar-link-btn">
+            <span>💬 Dejar comentario o sugerencia</span>
+            <span class="sa-arrow">›</span>
+          </button>
+        </div>
+        <div id="editor-actions-group">
+          <div class="sidebar-action-grid">
+            <button id="btn-new-member" class="sidebar-action-btn primary">
+              <span class="sa-icon">👤+</span>
+              <span>Agregar Pariente</span>
+            </button>
+            <button id="btn-open-upload" class="sidebar-action-btn secondary">
+              <span class="sa-icon">📤</span>
+              <span>Subir Material</span>
+            </button>
+            <button id="btn-reset-layout" class="sidebar-action-btn">
+              <span class="sa-icon">↺</span>
+              <span>Ordenar Tablero</span>
+            </button>
+            <button id="btn-sidebar-toggle-drag" class="sidebar-action-btn">
+              <span class="sa-icon" id="sidebar-drag-icon">✋</span>
+              <span id="sidebar-drag-label">Modo: Mover Mapa</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Punto 20: Selector y creación de Árboles Familiares Vinculados -->
+      <div class="sidebar-section">
+        <div class="sidebar-section-label">🌳 Árboles Familiares</div>
+        <select id="sidebar-tree-selector" class="auth-select compact-select mb-2" aria-label="Seleccionar árbol familiar"></select>
+        <button id="btn-open-new-tree-modal" class="sidebar-link-btn">
+          <span>➕ Crear otro árbol familiar</span>
+          <span class="sa-arrow">›</span>
+        </button>
+      </div>
+
       <!-- Filtros de Ramas (100% accesibles en móvil) -->
       <div class="sidebar-section">
         <div class="sidebar-section-label">🌿 Filtrar Ramas del Árbol</div>
@@ -204,40 +253,6 @@
           </button>
           <button class="sidebar-filter-btn" data-filter="letters">
             <span>✉️ Con Cartas Manuscritas y Voz</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Herramientas de Edición (solo Propietario y Co-editores) -->
-      <div id="editor-actions-group" class="sidebar-section">
-        <div class="sidebar-section-label">🛠️ Edición del Lienzo y Google Drive</div>
-        <div class="sidebar-action-grid">
-          <button id="btn-new-member" class="sidebar-action-btn primary">
-            <span class="sa-icon">👤+</span>
-            <span>Agregar Pariente</span>
-          </button>
-          <button id="btn-open-upload" class="sidebar-action-btn secondary">
-            <span class="sa-icon">📤</span>
-            <span>Subir a Drive / YT</span>
-          </button>
-          <button id="btn-reset-layout" class="sidebar-action-btn">
-            <span class="sa-icon">↺</span>
-            <span>Ordenar Tablero</span>
-          </button>
-          <button id="btn-sidebar-toggle-drag" class="sidebar-action-btn">
-            <span class="sa-icon" id="sidebar-drag-icon">✋</span>
-            <span id="sidebar-drag-label">Modo: Mover Mapa</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Participación de Familiares (Lectores y Editores - Punto 6) -->
-      <div class="sidebar-section">
-        <div class="sidebar-section-label">💬 Aportes de Familiares</div>
-        <div class="sidebar-menu-links">
-          <button id="btn-open-submit-comment" class="sidebar-link-btn">
-            <span>💬 Dejar sugerencia o corrección</span>
-            <span class="sa-arrow">›</span>
           </button>
         </div>
       </div>
@@ -260,6 +275,54 @@
           </button>
           <button id="btn-open-permissions" class="sidebar-link-btn">
             <span>🔐 Usuarios, Co-editores y Códigos</span>
+            <span class="sa-arrow">›</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ========================================================================
+       PUNTO 19: SEGUNDO MENÚ LATERAL DERECHO EXCLUSIVO PARA VISTAS
+       ======================================================================== -->
+  <div id="views-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="views-drawer" class="sidebar-drawer views-drawer hidden" aria-label="Selector de vistas">
+    <div class="sidebar-header">
+      <div class="sidebar-brand">
+        <span class="sidebar-crest">👁️</span>
+        <div>
+          <div class="sidebar-title">Vistas del Árbol</div>
+          <div class="sidebar-subtitle">Elegí cómo recorrer la familia</div>
+        </div>
+      </div>
+      <button id="btn-close-views-drawer" class="icon-btn" aria-label="Cerrar menú de vistas">✕</button>
+    </div>
+
+    <div class="sidebar-body">
+      <div class="sidebar-section">
+        <div class="sidebar-section-label">Modo de Visualización</div>
+        <div class="sidebar-filter-list">
+          <button type="button" class="sidebar-filter-btn views-drawer-btn" data-drawer-view="focus">
+            <span>🎯 <strong>Familiar Foco</strong> · Ideal para celular</span>
+          </button>
+          <button type="button" class="sidebar-filter-btn views-drawer-btn" data-drawer-view="canvas">
+            <span>🗺️ <strong>Mapa / Lienzo</strong> · Árbol completo interactivo</span>
+          </button>
+          <button type="button" class="sidebar-filter-btn views-drawer-btn" data-drawer-view="list">
+            <span>📱 <strong>Lista</strong> · Agrupado por generaciones</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-label">Controles del Mapa</div>
+        <div class="sidebar-menu-links">
+          <button type="button" id="btn-views-fit-tree" class="sidebar-link-btn">
+            <span>⟲ Encuadrar todo el árbol</span>
+            <span class="sa-arrow">›</span>
+          </button>
+          <button type="button" id="btn-views-toggle-drag" class="sidebar-link-btn">
+            <span id="views-drag-status-label">✋ Modo táctil: Mover Mapa</span>
             <span class="sa-arrow">›</span>
           </button>
         </div>
@@ -466,16 +529,16 @@
         <h4 class="perm-subtitle">✍️ Co-editores (Editan árbol y gestionan lectores)</h4>
         <div id="coeditors-list" class="perm-list"></div>
 
-        <form id="form-add-coeditor" class="perm-add-row">
-          <input type="email" id="input-new-coeditor" placeholder="Agregar co-editor@gmail.com" required />
+        <form id="form-add-coeditor" class="perm-add-row" novalidate>
+          <input type="email" id="input-new-coeditor" placeholder="Agregar co-editor@gmail.com" data-label="Correo de co-editor" required />
           <button type="submit" class="icon-btn primary-icon-btn" title="Añadir Co-editor">➕</button>
         </form>
 
         <h4 class="perm-subtitle">👁️ Lectores (Solo lectura del lienzo)</h4>
         <div id="viewers-list" class="perm-list"></div>
 
-        <form id="form-add-viewer" class="perm-add-row">
-          <input type="email" id="input-new-viewer" placeholder="Agregar lector@gmail.com" required />
+        <form id="form-add-viewer" class="perm-add-row" novalidate>
+          <input type="email" id="input-new-viewer" placeholder="Agregar lector@gmail.com" data-label="Correo de lector" required />
           <button type="submit" class="icon-btn secondary-icon-btn" title="Añadir Lector">➕</button>
         </form>
 
@@ -483,9 +546,9 @@
         <h4 class="perm-subtitle">🔑 Códigos / PIN para Parientes sin Cuenta de Google</h4>
         <div id="access-codes-list" class="perm-list"></div>
 
-        <form id="form-add-access-code" class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 mt-2">
-          <input type="text" id="input-new-code-label" class="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white" placeholder="Etiqueta (ej: Tía Marta)" required />
-          <input type="text" id="input-new-code-pin" class="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white uppercase" placeholder="Código (ej: MARTA-48)" required />
+        <form id="form-add-access-code" class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 mt-2" novalidate>
+          <input type="text" id="input-new-code-label" class="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white" placeholder="Etiqueta (ej: Tía Marta)" data-label="Etiqueta del código" required />
+          <input type="text" id="input-new-code-pin" class="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white uppercase" placeholder="Código (ej: MARTA-48)" data-label="Código o PIN" required />
           <div class="flex gap-1.5">
             <select id="input-new-code-role" class="flex-1 border border-stone-300 rounded-lg px-2 py-1.5 text-xs bg-white">
               <option value="Lector">👁️ Lector</option>
@@ -512,17 +575,17 @@
         ☁️ Destino: <strong>Google Drive de <span id="upload-owner-label">martin.alvarez@gmail.com</span></strong>
       </div>
 
-      <form id="form-upload-media" class="modal-form">
+      <form id="form-upload-media" class="modal-form" novalidate>
         <div class="form-row">
           <label>
             Familiar:
-            <select id="upload-member-select" required></select>
+            <select id="upload-member-select" data-label="Familiar" required></select>
           </label>
           <label>
             Tipo de archivo:
             <select id="upload-type-select">
               <option value="photo">📷 Fotografía (a Drive)</option>
-              <option value="letter">✉️ Carta en Papel (OCR Opcional + Audio/Voz)</option>
+              <option value="letter">✉️ Carta / Documento (Imagen, PDF, Word, ODT, Google Docs)</option>
               <option value="audio">🎙️ Audio / Grabación (Biografía o Carta)</option>
               <option value="video">🎬 Video (Drive / YouTube)</option>
             </select>
@@ -532,22 +595,22 @@
         <div class="form-row">
           <label>
             Título:
-            <input type="text" id="upload-title-input" placeholder="Ej: Casamiento / Carta 1965 / Relato oral" required />
+            <input type="text" id="upload-title-input" placeholder="Ej: Casamiento / Carta 1965 / Relato oral" data-label="Título" required />
           </label>
           <label>
             <span class="flex items-center justify-between">
               <span>Año o Fecha:</span>
               <button type="button" id="btn-toggle-upload-date-mode" class="text-[10.5px] font-bold text-terracotta underline">📅 Usar Calendario</button>
             </span>
-            <input type="text" id="upload-date-input" placeholder="Ej: 1974 o 12/05/1968" required />
+            <input type="text" id="upload-date-input" placeholder="Ej: 1974 o 12/05/1968" data-label="Año o fecha" required />
             <input type="date" id="upload-date-picker" class="hidden" />
           </label>
         </div>
 
         <div class="file-drop-zone" id="file-drop-zone">
-          <input type="file" id="upload-file-input" accept="image/*,video/*,audio/*" />
+          <input type="file" id="upload-file-input" accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.odt,.txt" />
           <div id="file-drop-text" class="text-xs text-stone-600 mt-1">
-            📁 <strong>Elegir foto, escaneo, audio o video de tu dispositivo</strong>
+            📁 <strong>Elegir foto, escaneo, documento (PDF/DOCX/DOC/ODT), audio o video</strong>
           </div>
         </div>
 
@@ -594,14 +657,19 @@
             </label>
           </div>
 
+          <label>
+            🔗 Enlace a documento externo opcional (Google Docs, Drive, etc.):
+            <input type="url" id="upload-external-doc-url" placeholder="https://docs.google.com/document/d/..." />
+          </label>
+
           <div class="ocr-studio-card">
             <div class="flex items-center justify-between gap-2">
               <div class="min-w-0">
                 <div class="text-xs font-bold text-stone-800">
-                  🔍 Aplicar OCR para extraer texto de la carta (Opcional)
+                  🔍 Extraer texto / OCR del archivo (Opcional)
                 </div>
                 <div class="text-[11px] text-stone-600 leading-tight mt-0.5">
-                  Activá esto si subís una foto o escaneo y querés revisar/corregir el texto extraído antes de guardar.
+                  Acepta imágenes, PDF, MS Word (.doc/.docx), Libre/OpenOffice (.odt) y .txt.
                 </div>
               </div>
               <label class="switch">
@@ -619,6 +687,29 @@
                   Listo para escanear
                 </span>
               </div>
+
+              <label id="upload-ocr-cloud-wrap" class="hidden flex items-center gap-1.5 text-xs font-semibold text-stone-700">
+                <input type="checkbox" id="upload-ocr-cloud-toggle" style="width:auto;margin:0;" />
+                <span id="upload-ocr-cloud-label">☁️ Usar Google Gemini (Nube)</span>
+              </label>
+
+              <details id="upload-byok-box" class="hidden bg-white/80 border border-stone-200 rounded-lg p-2 text-[11px]">
+                <summary class="cursor-pointer font-bold text-stone-700">
+                  🔑 Usar mi propia clave gratuita de Google Gemini (cuota propia)
+                </summary>
+                <div class="mt-2 space-y-1.5 text-stone-600">
+                  <p>
+                    Sacá tu clave gratis sin tarjeta en
+                    <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="underline text-terracotta font-semibold">Google AI Studio</a>.
+                    Se guarda solo en tu navegador y nunca en el servidor.
+                  </p>
+                  <div class="flex gap-1.5 flex-wrap">
+                    <input type="password" id="input-user-gemini-key" class="flex-1 min-w-[160px] border border-stone-300 rounded px-2 py-1 text-xs bg-white" placeholder="Pegá tu clave AIza..." autocomplete="off" />
+                    <button type="button" id="btn-save-user-gemini-key" class="btn-secondary text-[11px] py-1 px-2">💾 Guardar</button>
+                    <button type="button" id="btn-clear-user-gemini-key" class="btn-ghost text-[11px] py-1 px-2">🗑️ Quitar</button>
+                  </div>
+                </div>
+              </details>
 
               <div id="ocr-progress-bar-wrap" class="hidden w-full bg-stone-200 rounded-full h-2 overflow-hidden">
                 <div id="ocr-progress-bar" class="bg-terracotta h-2 transition-all duration-200" style="width: 10%"></div>
@@ -697,12 +788,12 @@
         <h3 id="modal-member-title">👤 Agregar Familiar</h3>
         <button id="btn-close-member-modal" class="icon-btn">✕</button>
       </div>
-      <form id="form-member" class="modal-form">
+      <form id="form-member" class="modal-form" novalidate>
         <input type="hidden" id="member-id-input" />
         <div class="form-row">
           <label>
             Nombre y Apellido:
-            <input type="text" id="member-name-input" placeholder="Ej: Don Fermín Álvarez" required />
+            <input type="text" id="member-name-input" placeholder="Ej: Don Fermín Álvarez" data-label="Nombre y Apellido" required />
           </label>
           <label>
             Apodo:
@@ -713,7 +804,7 @@
         <div class="form-row">
           <label>
             Rol o Parentesco:
-            <input type="text" id="member-role-input" placeholder="Ej: Bisabuelo, Nieto..." required />
+            <input type="text" id="member-role-input" placeholder="Ej: Bisabuelo, Nieto..." data-label="Rol o Parentesco" required />
           </label>
           <label>
             Nivel Generacional:
@@ -824,7 +915,7 @@
               <span>Nacimiento:</span>
               <button type="button" id="btn-toggle-birth-mode" class="text-[10.5px] font-bold text-terracotta underline">📅 Calendario</button>
             </span>
-            <input type="text" id="member-birth-input" placeholder="Ej: 1908 o 14/05/1908" required />
+            <input type="text" id="member-birth-input" placeholder="Ej: 1908 o 14/05/1908" data-label="Fecha o año de nacimiento" required />
             <input type="date" id="member-birth-date" class="hidden" />
           </label>
           <label>
@@ -832,7 +923,7 @@
               <span>Fallecimiento:</span>
               <button type="button" id="btn-toggle-death-mode" class="text-[10.5px] font-bold text-terracotta underline">📅 Calendario</button>
             </span>
-            <input type="text" id="member-death-input" value="Presente" required />
+            <input type="text" id="member-death-input" value="Presente" data-label="Fallecimiento" required />
             <input type="date" id="member-death-date" class="hidden" />
             <span class="flex items-center gap-1.5 mt-1 text-[11px] font-normal text-stone-600">
               <input type="checkbox" id="member-alive-check" checked style="width:auto;margin:0;" />
@@ -848,7 +939,7 @@
 
         <label>
           Biografía:
-          <textarea id="member-bio-input" rows="3" placeholder="Recuerdos e historia de vida..." required></textarea>
+          <textarea id="member-bio-input" rows="3" placeholder="Recuerdos e historia de vida..." data-label="Biografía" required></textarea>
         </label>
 
         <div class="modal-actions">
@@ -922,10 +1013,19 @@
           <div class="flex flex-col gap-2">
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <span class="text-xs font-bold text-stone-700">Texto extraído / editable:</span>
-              <button type="button" id="btn-modal-rerun-ocr" class="btn-secondary text-[11px] py-1 px-2.5">
-                🔍 Re-escanear OCR
-              </button>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <button type="button" id="btn-modal-rerun-ocr" class="btn-secondary text-[11px] py-1 px-2.5">
+                  🔍 Re-escanear OCR
+                </button>
+                <button type="button" id="btn-modal-request-cloud-ocr" class="btn-ghost text-[11px] py-1 px-2 hidden" title="Enviar solicitud al propietario para usar IA de Google Gemini en la nube">
+                  ⚖️ Solicitar OCR Nube
+                </button>
+              </div>
             </div>
+            <label id="modal-ocr-cloud-wrap" class="hidden flex items-center gap-1.5 text-[11.5px] font-semibold text-stone-700">
+              <input type="checkbox" id="modal-ocr-cloud-toggle" style="width:auto;margin:0;" />
+              <span id="modal-ocr-cloud-label">☁️ Usar Google Gemini (Nube)</span>
+            </label>
             <textarea id="ocr-review-textarea" rows="8" class="w-full border border-stone-300 rounded-lg p-2 text-sm bg-white" placeholder="Escribí o corregí la transcripción de la carta..."></textarea>
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <button type="button" id="btn-modal-ocr-clean" class="btn-ghost text-[11px] py-1 px-2">
@@ -953,10 +1053,10 @@
         <h3>💬 Sugerencia o Corrección Familiar</h3>
         <button id="btn-close-submit-comment" class="icon-btn">✕</button>
       </div>
-      <form id="form-submit-comment" class="modal-form space-y-2">
+      <form id="form-submit-comment" class="modal-form space-y-2" novalidate>
         <label>
           Tu nombre (quien envía la sugerencia):
-          <input type="text" id="comment-author-input" placeholder="Ej: Lucía Álvarez" required />
+          <input type="text" id="comment-author-input" placeholder="Ej: Lucía Álvarez" data-label="Tu nombre" required />
         </label>
         <div class="form-row">
           <label>
@@ -967,6 +1067,7 @@
             Tipo de aporte:
             <select id="comment-category-select">
               <option value="Corrección de fecha o dato">📅 Corrección de fecha o dato</option>
+              <option value="Información de fotografía">📷 Información de fotografía</option>
               <option value="Sugerencia biográfica">📜 Sugerencia biográfica</option>
               <option value="Pedido de alta de familiar">👤+ Pedido de alta de familiar</option>
               <option value="Recuerdo o comentario">💬 Recuerdo o comentario</option>
@@ -975,7 +1076,7 @@
         </div>
         <label>
           Mensaje para los Editores / Co-editores:
-          <textarea id="comment-message-input" rows="4" placeholder="Contanos qué dato habría que corregir, agregar o recordar..." required></textarea>
+          <textarea id="comment-message-input" rows="4" placeholder="Contanos qué dato habría que corregir, agregar o recordar..." data-label="Mensaje de la sugerencia" required></textarea>
         </label>
         <div class="modal-actions">
           <button type="button" id="btn-cancel-submit-comment" class="btn-ghost">Cancelar</button>
@@ -1001,10 +1102,142 @@
     </div>
   </div>
 
+  <!-- ========================================================================
+       MODAL 9: VISOR DE FOTOGRAFÍA EN TAMAÑO COMPLETO CON ZOOM (PUNTO 9)
+       ======================================================================== -->
+  <div id="modal-photo-lightbox" class="modal-backdrop hidden">
+    <div class="modal-card photo-lightbox-card">
+      <div class="modal-header">
+        <div class="min-w-0">
+          <h3 id="lightbox-photo-title" class="truncate">📷 Fotografía</h3>
+          <div id="lightbox-photo-meta" class="text-[11px] text-stone-500"></div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" id="btn-lightbox-zoom-out" class="icon-btn" title="Alejar">−</button>
+          <button type="button" id="btn-lightbox-zoom-reset" class="btn-ghost text-xs py-1 px-2" title="Restablecer zoom">100%</button>
+          <button type="button" id="btn-lightbox-zoom-in" class="icon-btn" title="Acercar">+</button>
+          <button type="button" id="btn-close-photo-lightbox" class="icon-btn" title="Cerrar">✕</button>
+        </div>
+      </div>
+
+      <div id="lightbox-stage" class="lightbox-stage">
+        <div id="lightbox-media-wrap" class="lightbox-media-wrap"></div>
+      </div>
+
+      <p id="lightbox-photo-caption" class="text-xs text-stone-700 leading-relaxed mt-2.5 mb-2"></p>
+
+      <!-- Formulario inline de edición de foto (solo para Editores/Co-editores) -->
+      <form id="form-edit-photo" class="modal-form hidden bg-amber-50/70 border border-amber-200 rounded-xl p-3 my-2 space-y-2" novalidate>
+        <div class="text-xs font-bold text-stone-800">✏️ Añadir o modificar información de la fotografía</div>
+        <div class="form-row">
+          <label>
+            Título:
+            <input type="text" id="edit-photo-title" data-label="Título de la foto" required />
+          </label>
+          <label>
+            Año / Fecha:
+            <input type="text" id="edit-photo-year" placeholder="Ej: 1968" />
+          </label>
+        </div>
+        <label>
+          Descripción / Epígrafe (quiénes aparecen, lugar, historia):
+          <textarea id="edit-photo-caption" rows="3" placeholder="Agregá detalles de la escena o personas que aparecen..."></textarea>
+        </label>
+        <div class="flex justify-end gap-2">
+          <button type="button" id="btn-cancel-edit-photo" class="btn-ghost text-xs py-1.5 px-3">Cancelar</button>
+          <button type="submit" class="btn-primary text-xs py-1.5 px-3">💾 Guardar cambios</button>
+        </div>
+      </form>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-200">
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <button type="button" id="btn-lightbox-edit-info" class="btn-secondary text-xs py-1.5 px-3">
+            ✏️ Añadir/modificar información
+          </button>
+          <button type="button" id="btn-lightbox-delete-photo" class="btn-ghost text-xs py-1.5 px-2.5 text-red-700 hidden" title="Eliminar fotografía (Papelera)">
+            🗑️ Eliminar
+          </button>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" id="btn-lightbox-download" class="btn-primary text-xs py-1.5 px-3 hidden">
+            ⬇️ Descargar original
+          </button>
+          <span id="lightbox-google-only-hint" class="text-[11px] text-stone-500 hidden">
+            🔒 Descarga original solo con cuenta Google
+          </span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       MODAL 10: CREAR NUEVO ÁRBOL FAMILIAR (PUNTO 20)
+       ======================================================================== -->
+  <div id="modal-new-tree" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>🌳 Crear Nuevo Árbol Familiar</h3>
+        <button id="btn-close-new-tree" class="icon-btn">✕</button>
+      </div>
+      <form id="form-new-tree" class="modal-form space-y-2" novalidate>
+        <label>
+          Nombre de la familia / árbol:
+          <input type="text" id="new-tree-name" placeholder="Ej: Familia Mendoza" data-label="Nombre del árbol" required />
+        </label>
+        <div class="form-row">
+          <label>
+            Integrante inicial (fundador/a):
+            <input type="text" id="new-tree-founder-name" placeholder="Ej: Carolina Mendoza" data-label="Integrante inicial" required />
+          </label>
+          <label>
+            Año o fecha de nacimiento:
+            <input type="text" id="new-tree-founder-birth" placeholder="Ej: 1978" data-label="Nacimiento" required />
+          </label>
+        </div>
+        <label>
+          Rol inicial:
+          <input type="text" id="new-tree-founder-role" value="Fundador/a" placeholder="Ej: Madre, Abuelo..." />
+        </label>
+        <div class="modal-actions">
+          <button type="button" id="btn-cancel-new-tree" class="btn-ghost">Cancelar</button>
+          <button type="submit" class="btn-primary">🌳 Crear Árbol</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       MODAL 11: VINCULAR PARIENTE CON OTRO ÁRBOL FAMILIAR (PUNTO 20)
+       ======================================================================== -->
+  <div id="modal-link-tree" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>🔗 Vincular a Otro Árbol Familiar</h3>
+        <button id="btn-close-link-tree" class="icon-btn">✕</button>
+      </div>
+      <form id="form-link-tree" class="modal-form space-y-2" novalidate>
+        <input type="hidden" id="link-tree-member-id" />
+        <p id="link-tree-member-label" class="text-xs text-stone-600"></p>
+        <label>
+          Árbol familiar destino:
+          <select id="link-tree-target-select" data-label="Árbol destino" required></select>
+        </label>
+        <label>
+          Nota del vínculo (opcional):
+          <input type="text" id="link-tree-note" placeholder="Ej: Rama familiar política / Familia materna" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" id="btn-cancel-link-tree" class="btn-ghost">Cancelar</button>
+          <button type="submit" class="btn-primary">🔗 Vincular Árbol</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- TOAST DE NOTIFICACIÓN -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./fallback-data.js?v=10"></script>
-  <script src="./app.js?v=10"></script>
+  <script src="./fallback-data.js?v=14"></script>
+  <script src="./app.js?v=14"></script>
 </body>
 </html>

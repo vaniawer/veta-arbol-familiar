@@ -1,18 +1,103 @@
 # 🌳 Árbol Genealógico Interactivo ("Lienzo Familiar")
 
-Prototipo local completo para explorar la historia de la **Familia Álvarez – Conti** (12 integrantes en 3 generaciones: 4 abuelos, 2 padres, 2 tíos, 2 hermanos y 2 primos).
+Aplicación web local y PWA instalable para explorar, preservar y editar de forma colaborativa la historia familiar (con soporte **multi-árbol** para vincular distintas familias entre sí), cartas manuscritas con OCR inteligente, álbum multimedia, narración por voz y control de permisos por rol.
 
-## Estructura del Proyecto
-- [`server.py`](server.py): Servidor local en Python (`ThreadingHTTPServer`) con API REST (`/api/family`, `/api/ocr`, `/api/family/upload`, `/api/family/update-letter-ocr`, `/api/family/member`, `/api/family/tidy`, `/api/family/comments`, `/api/family/auth-code`, `/api/family/access-codes`) y soporte para red local Wi-Fi / Tailscale.
-- [`data/familia.json`](data/familia.json): Base de datos con los familiares, n-nupcias (`♡ / ♥ / †`), coordenadas, biografías, fotos, videos y cartas manuscritas con configuración de voz.
-- [`public/index.html`](public/index.html): Interfaz responsiva con Tailwind CSS (Android e iOS), ingreso con Google o Código/PIN familiar, modo móvil *Familiar Foco*, recortador circular de retrato y revisión OCR.
-- [`public/styles.css`](public/styles.css): Estilos editoriales, áreas seguras (`safe-area-inset`) y hojas de papel antiguo.
-- [`public/app.js`](public/app.js): Motor del lienzo infinito, curvas Bézier, modo *Familiar Foco*, grabador de audio, motor OCR híbrido y PWA offline.
-- [`test_server.py`](test_server.py): Pruebas unitarias de integridad, seguridad y endpoints.
+---
 
-## Cómo ejecutarlo manualmente en cualquier momento
+## ✨ Características Principales
+
+### 🗺️ Visualización y Navegación
+- **Múltiples vistas:** Lienzo genealógico infinito con curvas Bézier y auto-ordenado, vista **Familiar Foco** (optimizada para pantallas chicas), vista **Lista** y **Línea de Tiempo** cronológica.
+- **N-nupcias y vínculos complejos:** Soporte para múltiples parejas/matrimonios con símbolos distintivos (`♡ / ♥ / †`) y relaciones familiares extendidas.
+- **Edad dinámica automática:** Calcula y muestra la edad actual o la edad de fallecimiento (`84 años` / `† 81 años`) en tarjetas, foco, lista y ficha de perfil.
+- **Interfaz responsiva y PWA offline:** Menú lateral colapsable (con nombre de la familia, contador de integrantes y rol), panel deslizable de vistas exclusivo en móvil, favicon SVG y título dinámico en la pestaña del navegador (`🌳 Familia ...`) y URL sincronizada (`?tree=<id>`).
+- **Visor de fotos con zoom y paneo real:** Zoom fluido sin recorte en bordes superiores/izquierdos y arrastre (drag-to-pan) en escritorio y táctil.
+
+### 🌲 Múltiples Árboles Familiares Vinculados
+- **Creación y cambio de árboles independientes:** Cada familia vive en su propio archivo JSON (`data/tree_<id>.json`, conservando `data/familia_estado.json` como árbol principal) gestionado mediante `data/trees_index.json`.
+- **Vínculos entre familias:** Permite enlazar integrantes con otro árbol mediante chips de acceso directo (`🌳 Ir a: <Familia> →`) con **lectura cruzada automática en modo solo lectura** para los familiares de un árbol vinculado.
+
+### 📁 Archivos Multimedia, Google Drive y YouTube
+- **Álbum familiar completo:** Carga de fotos (con recortador circular de retrato), documentos/cartas (`.txt`, `.pdf`, `.doc`, `.docx`, imágenes), videos (preparado para enlaces ocultos de **YouTube** y archivos locales) y grabaciones/lectura de audio (TTS con `espeak-ng` y grabación directa).
+- **Arquitectura preparada para Google Drive / YouTube:** Estructura de carpetas separadas por tipo (`drive_fotos`, `drive_cartas`, `drive_audios`, `drive_videos`) y **borrado seguro a papelera** (`public/uploads/_papelera/`), mapeable directo a la Papelera nativa de Google Drive (`trashed=true`) al desplegar en la nube.
+- **Gestión de borrado por rol:** El Propietario elimina medios directamente hacia la papelera; los Co-editores generan una solicitud de borrado pendiente de aprobación.
+
+### ✍️ OCR Inteligente para Cartas Impresas y Manuscritas (Local + Nube)
+- **Procesamiento 100 % local y privado con Ollama (`gemma3:4b`):** Reconocimiento de letra cursiva/manuscrita y texto impreso acelerado por GPU (Vulkan/ROCm/CUDA) o CPU en tu propio equipo, con fallback rápido sin bloquear el servidor si Ollama está apagado.
+- **Fallback gratuito local:** Extracción directa de texto en `.pdf` (`pdftotext`), `.doc`/`.docx` (`antiword`/`catdoc`/XML) y OCR con `tesseract` si está instalado.
+- **Procesamiento en la nube con Google Gemini (`gemini-2.5-flash`):**
+  - El **Propietario** puede usar su propia `GEMINI_API_KEY` (configurada en `.env`, nunca expuesta al navegador).
+  - Los **Co-editores** nunca consumen la cuota del Propietario sin permiso: pueden ingresar su propia clave temporal (**BYOK efímero** vía header `X-User-Gemini-Key`, nunca guardada en disco) o enviar una **solicitud de transcripción en la nube** que el Propietario aprueba con un clic.
+
+### 🔐 Roles, Colaboración y Seguridad
+- **Control de acceso por rol:** **Propietario** (edición directa, aprobaciones, códigos de acceso, motor OCR en la nube), **Co-editor** (propone cambios, cargas, borrados y OCR sujetos a aprobación) y **Lector** (acceso vía cuenta o Código/PIN familiar).
+- **Comentarios familiares y flujo de aprobaciones:** Panel unificado para revisar y aprobar/rechazar ediciones, eliminaciones y transcripciones pendientes.
+
+---
+
+## 📂 Estructura del Proyecto
+
+- [`server.py`](server.py): Servidor Python (`ThreadingHTTPServer`) con API REST completa (`/api/family`, `/api/trees`, `/api/ocr`, `/api/family/upload`, `/api/family/delete-media`, `/api/family/request-cloud-ocr`, `/api/family/resolve-approval`, `/api/family/link-tree`, `/api/family/member`, `/api/family/comments`, `/api/family/access-codes`, etc.), soporte Wi-Fi / Tailscale y lector `.env`.
+- [`data/familia.json`](data/familia.json): Semilla inicial del árbol de ejemplo (*Familia Álvarez – Conti*). El estado editable en ejecución (`data/familia_estado.json`, `data/trees_index.json`, `data/tree_*.json`) y los archivos subidos (`public/uploads/`) se excluyen de Git mediante [`.gitignore`](.gitignore).
+- [`public/index.html`](public/index.html): Interfaz responsiva (escritorio, Android e iOS), modales de edición, carga multimedia, creación/vinculación de árboles, recortador de retrato y revisión OCR.
+- [`public/styles.css`](public/styles.css): Estilos editoriales, áreas seguras (`safe-area-inset`), hojas de papel antiguo y visor con zoom real.
+- [`public/app.js`](public/app.js): Motor del lienzo infinito, curvas Bézier, vistas Foco/Lista/Línea de tiempo, multi-árbol, grabador de audio, gestión de OCR local/nube y PWA.
+- [`public/sw.js`](public/sw.js): Service Worker para funcionamiento offline y actualización de caché.
+- [`.env.example`](.env.example): Plantilla de variables de entorno para `GEMINI_API_KEY` y `OLLAMA_MODEL`.
+- [`test_server.py`](test_server.py): Suite de pruebas unitarias de integridad, seguridad, OCR, multi-árbol y endpoints.
+- [`PENDIENTES.md`](PENDIENTES.md): Historial completo de mejoras resueltas (1 al 20) y próximos pendientes (como vencimiento temporal de códigos PIN).
+- [`PLAN_DESPLIEGUE_GOOGLE.md`](PLAN_DESPLIEGUE_GOOGLE.md): Guía arquitectónica para desplegar gratis en el ecosistema Google (Firebase Hosting `*.web.app` + Cloud Run + Google Drive 5 TB / Google AI Pro + Google Sign-In real).
+
+---
+
+## 🚀 Cómo ejecutarlo manualmente en cualquier momento
+
+### 1. Arranque básico del servidor local
 ```bash
 cd arbol-familiar
 python3 server.py
 ```
-Luego abre **`http://localhost:8765`** en tu navegador.
+Luego abrí **`http://localhost:8765`** en tu navegador.
+- Si el puerto `8765` ya está ocupado, podés elegir otro al vuelo:
+  ```bash
+  PORT=8766 python3 server.py
+  ```
+- Para acceder desde un celular en la misma red Wi-Fi o vía **Tailscale**, abrí `http://<IP-de-tu-PC>:8765` (el servidor escucha en `0.0.0.0` y muestra las direcciones disponibles al iniciar).
+
+### 2. (Opcional) Activar OCR manuscrito local con Ollama (GPU / CPU)
+Si querés transcribir cartas manuscritas **100 % local y gratis** usando `gemma3:4b`, iniciá Ollama en otra terminal antes de usar el OCR local:
+
+```bash
+# En Linux con GPU AMD (Radeon RX 6000 / Vulkan):
+OLLAMA_VULKAN=1 HSA_OVERRIDE_GFX_VERSION=10.3.0 ollama serve
+
+# O estándar (CPU / CUDA / configuración por defecto):
+ollama serve
+```
+La primera vez descargá el modelo (si aún no está en el equipo):
+```bash
+ollama pull gemma3:4b
+```
+*(Si Ollama no está encendido, el servidor funciona igual y hace fallback instantáneo a extracción local/Tesseract o Gemini en la nube.)*
+
+### 3. (Opcional) Activar OCR manuscrito en la nube con Gemini
+Copiá `.env.example` a `.env` (archivo ignorado por Git) y agregá tu clave gratuita de [Google AI Studio](https://aistudio.google.com/apikey):
+```bash
+cp .env.example .env
+# Editá .env y completá:
+# GEMINI_API_KEY=tu_clave_aqui
+# OLLAMA_MODEL=gemma3:4b
+```
+Reiniciá `python3 server.py` para que cargue las variables de `.env`.
+
+### 4. Ejecutar las pruebas unitarias
+```bash
+cd arbol-familiar
+python3 -m unittest discover -p "test_*.py" -v
+```
+
+---
+
+## ☁️ Despliegue en la Nube (Referencia)
+
+Cuando decidas publicar el sitio en internet, revisá [`PLAN_DESPLIEGUE_GOOGLE.md`](PLAN_DESPLIEGUE_GOOGLE.md) con el detalle paso a paso para alojarlo a **$0/mes** en **Firebase Hosting (`*.web.app`) + Google Cloud Run + Google Drive**, aprovechando los beneficios de **Google AI Pro** y el checklist obligatorio de seguridad (**Google Sign-In real + cookie `__session` firmada**).

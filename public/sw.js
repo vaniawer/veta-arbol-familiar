@@ -1,10 +1,10 @@
-const CACHE_NAME = "arbol-familiar-v10";
+const CACHE_NAME = "arbol-familiar-v14";
 const ASSETS = [
   "/",
   "/index.html",
-  "/styles.css?v=10",
-  "/app.js?v=10",
-  "/fallback-data.js?v=10",
+  "/styles.css?v=14",
+  "/app.js?v=14",
+  "/fallback-data.js?v=14",
   "/manifest.json"
 ];
 
@@ -28,8 +28,8 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
 
-  // No guardar audio dinámico de síntesis de voz en el caché permanente
-  if (url.pathname === "/api/tts") return;
+  // No guardar audio dinámico ni descargas originales en el caché permanente
+  if (url.pathname === "/api/tts" || url.pathname === "/api/family/photo-download") return;
 
   // Para /api/family usar siempre red primero y guardar solo como respaldo offline
   if (url.pathname.startsWith("/api/")) {
