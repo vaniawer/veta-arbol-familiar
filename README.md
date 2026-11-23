@@ -54,6 +54,7 @@ Aplicación web local y PWA instalable para explorar, preservar y editar de form
 
 ### 1. Arranque básico del servidor local
 ```bash
+git clone https://github.com/vaniawer/arbol-familiar.git
 cd arbol-familiar
 python3 server.py
 ```
