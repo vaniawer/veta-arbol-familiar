@@ -1195,6 +1195,726 @@ class FamilyTreeServerTests(unittest.TestCase):
                     httpd.shutdown()
                     httpd.server_close()
 
+    def test_ponytail_audit_security_and_edge_cases(self):
+        """Auditoría Ponytail: escalada PIN bloqueada, XSS permisos, get_user_role, /uploads por árbol + Range 206, link_tree privacidad y NaN."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            tmp_state = tmp_path / "familia_estado.json"
+            tmp_uploads = tmp_path / "uploads"
+
+            # get_user_role devuelve "No autorizado" para desconocidos
+            self.assertEqual(server.get_user_role(self.base_data, "intruso@gmail.com"), "No autorizado")
+
+            # Código antiguo sin expiresAt queda vencido/migrado una vez sin renovarse +30d en memoria
+            old_data = copy.deepcopy(self.base_data)
+            old_data["metadata"]["accessCodes"] = [
+                {"code": "VIEJO-1", "label": "Viejo", "role": "Lector", "createdAt": "01/01/2020 10:00"}
+            ]
+            server.ensure_data_defaults(old_data)
+            self.assertFalse(server.is_access_code_active(old_data["metadata"]["accessCodes"][0]))
+            self.assertEqual(server.code_remaining_seconds({"code": "SIN-EXP"}), 0)
+
+            img = Image.new("RGB", (80, 60), "#e8d8be")
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG")
+            img_b64 = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+            with mock.patch.object(server, "STATE_FILE", tmp_state), mock.patch.object(
+                server, "UPLOADS_DIR", tmp_uploads
+            ), mock.patch.object(server, "PUBLIC_DIR", tmp_path), mock.patch.dict(
+                server.os.environ, {"ADMIN_EMAILS": "carolina.mendoza@gmail.com"}
+            ):
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FamilyTreeHandler)
+                port = httpd.server_address[1]
+                th = threading.Thread(target=httpd.serve_forever, daemon=True)
+                th.start()
+                base_url = f"http://127.0.0.1:{port}"
+
+                def post_json(path, payload, cookie_hdr=None):
+                    hdrs = {"Content-Type": "application/json"}
+                    if cookie_hdr:
+                        hdrs["Cookie"] = cookie_hdr
+                    req = urllib.request.Request(
+                        f"{base_url}{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=hdrs,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                try:
+                    # 1. Co-editor intentando crear código PIN con rol "Propietario" queda degradado a "Lector"
+                    pin_esc = post_json(
+                        "/api/family/access-codes",
+                        {"action": "create", "code": "ESCALA-1", "label": "Intento", "role": "Propietario", "days": 5},
+                        cookie_hdr=_auth_cookie("elena.conti@gmail.com"),
+                    )
+                    created_esc = next(c for c in pin_esc["accessCodes"] if c["code"] == "ESCALA-1")
+                    self.assertEqual(created_esc["role"], "Lector")
+
+                    # 2. XSS / correo inválido rechazado en /api/family/permissions
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_xss:
+                        post_json(
+                            "/api/family/permissions",
+                            {"allowedEmails": ["<img src=x onerror=alert(1)>@gmail.com"]},
+                            cookie_hdr=_auth_cookie("elena.conti@gmail.com"),
+                        )
+                    self.assertEqual(ctx_xss.exception.code, 400)
+                    ctx_xss.exception.close()
+
+                    # 3. Aislamiento de /uploads/ entre árboles y PIN revocado + Range 206
+                    tree2 = post_json(
+                        "/api/trees",
+                        {"name": "Familia Secreta", "founderName": "Carolina Mendoza", "founderBirthYear": "1978"},
+                        cookie_hdr=_auth_cookie("carolina.mendoza@gmail.com"),
+                    )
+                    t2_id = tree2["tree"]["id"]
+                    t2_founder = tree2["data"]["members"][0]["id"]
+                    up_t2 = post_json(
+                        "/api/family/upload",
+                        {
+                            "treeId": t2_id,
+                            "memberId": t2_founder,
+                            "mediaType": "photo",
+                            "title": "Foto Privada",
+                            "date": "1999",
+                            "dataUrl": img_b64,
+                        },
+                        cookie_hdr=_auth_cookie("carolina.mendoza@gmail.com"),
+                    )
+                    photo_url_path = up_t2["member"]["photos"][-1]["imageUrl"].lstrip("./")
+
+                    # Usuario de default NO puede leer foto del árbol privado de Carolina (403)
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_iso:
+                        req_iso = urllib.request.Request(
+                            f"{base_url}/{photo_url_path}",
+                            headers={"Cookie": _auth_cookie("lucia.alvarez@gmail.com")},
+                        )
+                        urllib.request.urlopen(req_iso, timeout=5)
+                    self.assertEqual(ctx_iso.exception.code, 403)
+                    ctx_iso.exception.close()
+
+                    # Dueña sí puede leerla con soporte Range 206 Partial Content
+                    req_rng = urllib.request.Request(
+                        f"{base_url}/{photo_url_path}",
+                        headers={"Cookie": _auth_cookie("carolina.mendoza@gmail.com"), "Range": "bytes=0-5"},
+                    )
+                    with urllib.request.urlopen(req_rng, timeout=5) as r_rng:
+                        self.assertEqual(r_rng.status, 206)
+                        self.assertEqual(r_rng.headers.get("Accept-Ranges"), "bytes")
+                        self.assertTrue((r_rng.headers.get("Content-Range") or "").startswith("bytes 0-5/"))
+                        self.assertEqual(len(r_rng.read()), 6)
+
+                    # PIN revocado (borrado) recibe 403 en /uploads/ y /api/tts incluso con cookie vigente
+                    pin_cookie = _auth_cookie("codigo:escala-1", name="Invitado")
+                    post_json(
+                        "/api/family/access-codes",
+                        {"action": "delete", "code": "ESCALA-1"},
+                        cookie_hdr=_auth_cookie("martin.alvarez@gmail.com"),
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_rev_tts:
+                        req_rev = urllib.request.Request(f"{base_url}/api/tts?text=hola", headers={"Cookie": pin_cookie})
+                        urllib.request.urlopen(req_rev, timeout=5)
+                    self.assertEqual(ctx_rev_tts.exception.code, 403)
+                    ctx_rev_tts.exception.close()
+
+                    # 4. Enlace unilateral hacia árbol privado no filtra su familyName
+                    lnk_priv = post_json(
+                        "/api/family/link-tree",
+                        {"treeId": "default", "memberId": "tio-mat", "targetTreeId": t2_id},
+                        cookie_hdr=_auth_cookie("martin.alvarez@gmail.com"),
+                    )
+                    self.assertEqual(lnk_priv["member"]["linkedTrees"][0]["treeName"], t2_id)
+
+                    # 5. Solicitud delete_media pendiente NO impide solicitar delete_member para el mismo familiar
+                    up_def = post_json(
+                        "/api/family/upload",
+                        {"memberId": "abuelo-pat", "mediaType": "photo", "title": "Borrar", "date": "1965", "dataUrl": img_b64},
+                        cookie_hdr=_auth_cookie("elena.conti@gmail.com"),
+                    )
+                    ph_id = up_def["member"]["photos"][-1]["id"]
+                    post_json(
+                        "/api/family/delete-media",
+                        {"memberId": "abuelo-pat", "mediaType": "photo", "mediaId": ph_id, "reason": "Duplicada"},
+                        cookie_hdr=_auth_cookie("elena.conti@gmail.com"),
+                    )
+                    del_mem_res = post_json(
+                        "/api/family/delete-member",
+                        {"memberId": "abuelo-pat", "reason": "Baja de prueba"},
+                        cookie_hdr=_auth_cookie("elena.conti@gmail.com"),
+                    )
+                    req_types = {r["type"] for r in del_mem_res["data"]["pendingApprovals"]}
+                    self.assertIn("delete_media", req_types)
+                    self.assertIn("delete_member", req_types)
+
+                    # 6. _post_positions rechaza coordenadas no numéricas (400)
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_nan:
+                        post_json(
+                            "/api/family/positions",
+                            {"positions": {"abuelo-pat": {"x": "NaN", "y": 100}}},
+                            cookie_hdr=_auth_cookie("martin.alvarez@gmail.com"),
+                        )
+                    self.assertEqual(ctx_nan.exception.code, 400)
+                    ctx_nan.exception.close()
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+
+    def test_pendientes_22_to_32_features(self):
+        """Pendientes 22-32: siblingIds, layout Co-editor independiente, videos Drive->YT, roles derivados, tope 2 padres/anticiclos, niveles, refCode, sugerencias y temas privados."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            tmp_state = tmp_path / "familia_estado.json"
+            tmp_uploads = tmp_path / "uploads"
+            mp4_b64 = "data:video/mp4;base64," + base64.b64encode(b"\x00\x00\x00\x18ftypmp42").decode()
+
+            with mock.patch.object(server, "STATE_FILE", tmp_state), mock.patch.object(
+                server, "UPLOADS_DIR", tmp_uploads
+            ), mock.patch.object(server, "PUBLIC_DIR", tmp_path):
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FamilyTreeHandler)
+                port = httpd.server_address[1]
+                th = threading.Thread(target=httpd.serve_forever, daemon=True)
+                th.start()
+                base_url = f"http://127.0.0.1:{port}"
+
+                def get_json(path, cookie_hdr=None):
+                    hdrs = {"Cookie": cookie_hdr} if cookie_hdr else {}
+                    req = urllib.request.Request(f"{base_url}{path}", headers=hdrs)
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                def post_json(path, payload, cookie_hdr=None):
+                    hdrs = {"Content-Type": "application/json"}
+                    if cookie_hdr:
+                        hdrs["Cookie"] = cookie_hdr
+                    req = urllib.request.Request(
+                        f"{base_url}{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=hdrs,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                owner_ck = _auth_cookie("martin.alvarez@gmail.com")
+                co_ck = _auth_cookie("elena.conti@gmail.com")
+                viewer_ck = _auth_cookie("lucia.alvarez@gmail.com")
+
+                try:
+                    # === P23: Hermanos directos sin padres (siblingIds recíproco y limpieza) ===
+                    sib_res = post_json(
+                        "/api/family/member",
+                        {
+                            "member": {
+                                "id": "hermano-tata",
+                                "name": "Ernesto Álvarez",
+                                "role": "Tío abuelo",
+                                "generation": 1,
+                                "branch": "paterna",
+                                "birthYear": "1936",
+                                "deathYear": "Presente",
+                                "parentIds": [],
+                                "siblingIds": ["abuelo-pat"],
+                            }
+                        },
+                        cookie_hdr=owner_ck,
+                    )
+                    by_id_s = {m["id"]: m for m in sib_res["members"]}
+                    self.assertIn("hermano-tata", by_id_s["abuelo-pat"].get("siblingIds", []))
+                    self.assertIn("abuelo-pat", by_id_s["hermano-tata"].get("siblingIds", []))
+
+                    # === P24: Layout independiente por Co-editor y estructura global exclusiva del Propietario ===
+                    post_json(
+                        "/api/family/positions",
+                        {"positions": {"abuelo-pat": {"x": 999, "y": 555}}},
+                        cookie_hdr=co_ck,
+                    )
+                    co_view = get_json("/api/family", cookie_hdr=co_ck)
+                    owner_view = get_json("/api/family", cookie_hdr=owner_ck)
+                    self.assertNotIn("userLayouts", co_view)
+                    self.assertNotIn("userLayouts", owner_view)
+                    self.assertTrue(co_view["metadata"]["hasPersonalLayout"])
+                    self.assertFalse(owner_view["metadata"]["hasPersonalLayout"])
+                    co_abuelo = next(m for m in co_view["members"] if m["id"] == "abuelo-pat")
+                    owner_abuelo = next(m for m in owner_view["members"] if m["id"] == "abuelo-pat")
+                    self.assertEqual(co_abuelo["x"], 999)
+                    self.assertNotEqual(owner_abuelo["x"], 999)
+
+                    # Co-editor hace tidy personal y luego restablece al orden del Propietario
+                    tidy_co = post_json("/api/family/tidy", {}, cookie_hdr=co_ck)
+                    self.assertEqual(tidy_co["scope"], "personal")
+                    reset_co = post_json("/api/family/positions", {"resetPersonalLayout": True}, cookie_hdr=co_ck)
+                    self.assertFalse(reset_co["data"]["metadata"]["hasPersonalLayout"])
+                    co_after_reset = next(m for m in reset_co["data"]["members"] if m["id"] == "abuelo-pat")
+                    self.assertEqual(co_after_reset["x"], owner_abuelo["x"])
+
+                    # === P26 & P30: Video Solo Drive de Co-editor -> aprobación/rechazo + migración Drive->YT + refCode ===
+                    up_vid_rej = post_json(
+                        "/api/family/upload",
+                        {
+                            "memberId": "abuelo-pat",
+                            "mediaType": "video",
+                            "title": "Video Rechazado",
+                            "date": "1995",
+                            "youtubeUpload": False,
+                            "dataUrl": mp4_b64,
+                        },
+                        cookie_hdr=co_ck,
+                    )
+                    self.assertEqual(up_vid_rej["status"], "pending_approval")
+                    vid_rej = up_vid_rej["member"]["videos"][-1]
+                    self.assertEqual(vid_rej["approvalStatus"], "pending")
+                    self.assertRegex(vid_rej["refCode"], r"^ha-nivel1-video-\d{4}$")
+                    req_vid_1 = up_vid_rej["pendingApprovals"][0]["id"]
+                    self.assertEqual(up_vid_rej["pendingApprovals"][0]["type"], "approve_drive_video")
+                    self.assertTrue(up_vid_rej["pendingApprovals"][0]["previewUrl"])
+
+                    # Lector NO ve videos pendientes de aprobación
+                    reader_fam = get_json("/api/family", cookie_hdr=viewer_ck)
+                    reader_abuelo = next(m for m in reader_fam["members"] if m["id"] == "abuelo-pat")
+                    self.assertFalse(any(v["id"] == vid_rej["id"] for v in reader_abuelo["videos"]))
+
+                    # Propietario rechaza -> archivo enviado a _papelera/
+                    vid_rel = vid_rej["videoUrl"].lstrip("./")
+                    self.assertTrue((tmp_path / vid_rel).is_file())
+                    post_json(
+                        "/api/family/resolve-approval",
+                        {"requestId": req_vid_1, "decision": "reject"},
+                        cookie_hdr=owner_ck,
+                    )
+                    self.assertFalse((tmp_path / vid_rel).exists())
+
+                    # Subir segundo video Solo Drive, aprobarlo y luego migrarlo a YouTube Oculto
+                    up_vid_ok = post_json(
+                        "/api/family/upload",
+                        {
+                            "memberId": "abuelo-pat",
+                            "mediaType": "video",
+                            "title": "Video Migrar YT",
+                            "date": "1996",
+                            "youtubeUpload": False,
+                            "dataUrl": mp4_b64,
+                        },
+                        cookie_hdr=co_ck,
+                    )
+                    vid_ok_id = up_vid_ok["member"]["videos"][-1]["id"]
+                    vid_ok_rel = up_vid_ok["member"]["videos"][-1]["videoUrl"].lstrip("./")
+                    req_vid_2 = up_vid_ok["pendingApprovals"][0]["id"]
+                    app_vid = post_json(
+                        "/api/family/resolve-approval",
+                        {"requestId": req_vid_2, "decision": "approve"},
+                        cookie_hdr=owner_ck,
+                    )
+                    abuelo_app = next(m for m in app_vid["data"]["members"] if m["id"] == "abuelo-pat")
+                    self.assertEqual(
+                        next(v for v in abuelo_app["videos"] if v["id"] == vid_ok_id)["approvalStatus"],
+                        "approved",
+                    )
+
+                    mig_res = post_json(
+                        "/api/family/migrate-video-youtube",
+                        {"memberId": "abuelo-pat", "videoId": vid_ok_id, "youtubeUrlOrId": "https://youtu.be/dQw4w9WgXcQ"},
+                        cookie_hdr=co_ck,
+                    )
+                    self.assertFalse((tmp_path / vid_ok_rel).exists())
+                    abuelo_mig = next(m for m in mig_res["data"]["members"] if m["id"] == "abuelo-pat")
+                    mig_vid = next(v for v in abuelo_mig["videos"] if v["id"] == vid_ok_id)
+                    self.assertTrue(mig_vid["uploadedToYoutube"])
+                    self.assertEqual(mig_vid["youtubeUnlistedId"], "dQw4w9WgXcQ")
+                    self.assertIsNone(mig_vid["videoUrl"])
+
+                    # === P27 & P28: Actualización automática de rol derivado + tope de 2 padres / anticiclos ===
+                    # Tío Jorge tiene pareja actual Carolina (pareja-tio-mat-2, role "Pareja de Jorge (2ª ♥)")
+                    # Al cambiarla a previous (Ex-pareja), su rol derivado se actualiza automáticamente y primo-2 conserva sus 2 padres
+                    fam_now = get_json("/api/family", cookie_hdr=owner_ck)
+                    jorge = next(m for m in fam_now["members"] if m["id"] == "tio-mat")
+                    jorge["partnerships"][1]["status"] = "previous"
+                    up_jorge = post_json("/api/family/member", {"member": jorge}, cookie_hdr=owner_ck)
+                    carolina_after = next(m for m in up_jorge["members"] if m["id"] == "pareja-tio-mat-2")
+                    primo2_after = next(m for m in up_jorge["members"] if m["id"] == "primo-2")
+                    self.assertTrue(carolina_after["role"].startswith("Ex-pareja de Jorge"))
+                    self.assertEqual(primo2_after["parentIds"], ["tio-mat", "ex-tio-mat"])
+
+                    # Intentar agregar un 3º padre a primo-2 (ya tiene tio-mat y ex-tio-mat) -> 400
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_3p:
+                        post_json(
+                            "/api/family/member",
+                            {
+                                "member": {
+                                    "id": "tercer-padre",
+                                    "name": "Tercer Padre",
+                                    "role": "Padre",
+                                    "generation": 2,
+                                    "branch": "materna",
+                                    "birthYear": "1960",
+                                },
+                                "childrenIds": ["primo-2"],
+                            },
+                            cookie_hdr=owner_ck,
+                        )
+                    self.assertEqual(ctx_3p.exception.code, 400)
+                    ctx_3p.exception.close()
+
+                    # Intentar ciclo ancestral (hijo abuelo-pat como padre de su propio ancestro) -> 400
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_cyc:
+                        post_json(
+                            "/api/family/member",
+                            {
+                                "member": {
+                                    "id": "abuelo-pat",
+                                    "name": "Héctor Álvarez",
+                                    "role": "Abuelo Paterno",
+                                    "generation": 1,
+                                    "branch": "paterna",
+                                    "birthYear": "1934",
+                                    "deathYear": "2018",
+                                    "parentIds": ["hermano-1"],
+                                }
+                            },
+                            cookie_hdr=owner_ck,
+                        )
+                    self.assertEqual(ctx_cyc.exception.code, 400)
+                    ctx_cyc.exception.close()
+
+                    # === P29: Niveles negativos válidos (-2) y generation no entera rechazada (400) ===
+                    anc_res = post_json(
+                        "/api/family/member",
+                        {
+                            "member": {
+                                "id": "ancestro-neg",
+                                "name": "Don Mateo",
+                                "role": "Tatara-tatarabuelo",
+                                "generation": -2,
+                                "branch": "paterna",
+                                "birthYear": "1840",
+                                "deathYear": "1910",
+                            }
+                        },
+                        cookie_hdr=owner_ck,
+                    )
+                    self.assertEqual(anc_res["member"]["generation"], -2)
+                    self.assertIn("Tatara-tatarabuelos", anc_res["historyLog"][0]["summary"])
+
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_badgen:
+                        post_json(
+                            "/api/family/member",
+                            {"member": {"id": "bad-gen", "name": "Bad", "role": "X", "generation": "abc", "birthYear": "1980"}},
+                            cookie_hdr=owner_ck,
+                        )
+                    self.assertEqual(ctx_badgen.exception.code, 400)
+                    ctx_badgen.exception.close()
+
+                    # === P31: Sugerencia registra identidad real de sesión (Google y PIN) ===
+                    post_json(
+                        "/api/family/access-codes",
+                        {"action": "create", "code": "TIA-MARTA", "label": "Tía Marta", "role": "Lector", "days": 7},
+                        cookie_hdr=owner_ck,
+                    )
+                    pin_cmt = post_json(
+                        "/api/family/comments",
+                        {"authorName": "Nombre Editable", "memberId": "abuelo-pat", "category": "Sugerencia", "message": "Dato"},
+                        cookie_hdr=_auth_cookie("codigo:tia-marta", name="Marta"),
+                    )
+                    self.assertEqual(pin_cmt["comment"]["authorName"], "Nombre Editable")
+                    self.assertEqual(pin_cmt["comment"]["authMethod"], "pin")
+                    self.assertEqual(pin_cmt["comment"]["sessionIdentity"], "TIA-MARTA")
+                    self.assertIn("TIA-MARTA", pin_cmt["comment"]["sessionLabel"])
+
+                    # === P32: Temas del lienzo privados por usuario ===
+                    post_json(
+                        "/api/session/theme",
+                        {"mode": "custom", "customColor": "#1a2b3c"},
+                        cookie_hdr=co_ck,
+                    )
+                    me_co = get_json("/api/session/me", cookie_hdr=co_ck)
+                    me_owner = get_json("/api/session/me", cookie_hdr=owner_ck)
+                    self.assertEqual(me_co["theme"], {"mode": "custom", "customColor": "#1a2b3c"})
+                    self.assertEqual(me_owner["theme"], {"mode": "light", "customColor": "#f4efe6"})
+
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_bad_color:
+                        post_json(
+                            "/api/session/theme",
+                            {"mode": "custom", "customColor": "red;evil"},
+                            cookie_hdr=co_ck,
+                        )
+                    self.assertEqual(ctx_bad_color.exception.code, 400)
+                    ctx_bad_color.exception.close()
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+
+    def test_ponytail_audit_fixes_and_unit_edges(self):
+        """Auditoría Ponytail (#1-#13): unit edges (remove siblingIds/userLayouts, deceased role), Co-editor coords, relaciones con hijos, papelera en reemplazos, upload cache/aislamiento, theme revocado, mediaType inválido y theme en login."""
+        # 1. Pruebas unitarias directas: remove_member_from_tree y sync_derived_member_roles (#10)
+        sample_data = {
+            "members": [
+                {
+                    "id": "herm-a",
+                    "name": "Rosa Álvarez",
+                    "role": "Tía",
+                    "deathYear": "Presente",
+                    "siblingIds": ["herm-b"],
+                    "partnerships": [{"partnerId": "pareja-x", "order": 1, "status": "deceased"}],
+                    "parentIds": [],
+                },
+                {
+                    "id": "herm-b",
+                    "name": "Luis Álvarez",
+                    "role": "Padre",
+                    "deathYear": "2010",
+                    "siblingIds": ["herm-a"],
+                    "partnerships": [{"partnerId": "pareja-x", "order": 1, "status": "deceased"}],
+                    "parentIds": [],
+                },
+                {
+                    "id": "pareja-x",
+                    "name": "Carlos Ruiz",
+                    "role": "Pareja",
+                    "deathYear": "2015",
+                    "siblingIds": [],
+                    "partnerships": [],
+                    "parentIds": [],
+                },
+            ],
+            "userLayouts": {
+                "elena.conti@gmail.com": {
+                    "herm-a": {"x": 111, "y": 222},
+                    "herm-b": {"x": 333, "y": 444},
+                }
+            },
+        }
+        sample_data["members"][0]["role"] = "Pareja de Carlos"
+        sample_data["members"][1]["role"] = "Pareja de Carlos"
+        server.sync_derived_member_roles(sample_data["members"])
+        self.assertEqual(sample_data["members"][0]["role"], "Viudo/a de Carlos")
+        self.assertEqual(sample_data["members"][1]["role"], "Cónyuge (†) de Carlos")
+
+        removed = server.remove_member_from_tree(sample_data, "herm-b")
+        self.assertIsNotNone(removed)
+        self.assertNotIn("herm-b", sample_data["members"][0].get("siblingIds", []))
+        self.assertNotIn("herm-b", sample_data["userLayouts"]["elena.conti@gmail.com"])
+        self.assertIn("herm-a", sample_data["userLayouts"]["elena.conti@gmail.com"])
+
+        # 2. Pruebas HTTP end-to-end para #1, #3, #4, #5, #6, #8, #11
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            tmp_state = tmp_path / "familia_estado.json"
+            tmp_uploads = tmp_path / "uploads"
+            (tmp_uploads / "drive_cartas").mkdir(parents=True, exist_ok=True)
+            (tmp_uploads / "drive_cartas" / "huerfano.txt").write_text("archivo suelto", encoding="utf-8")
+
+            png_b64 = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\npng1").decode()
+            png_b64_2 = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\npng2").decode()
+            wav_b64 = "data:audio/wav;base64," + base64.b64encode(b"RIFF\x00\x00\x00\x00WAVEfmt ").decode()
+            wav_b64_2 = "data:audio/wav;base64," + base64.b64encode(b"RIFF\x00\x00\x00\x00WAVEdata").decode()
+            mp4_b64 = "data:video/mp4;base64," + base64.b64encode(b"\x00\x00\x00\x18ftypmp42").decode()
+
+            with mock.patch.object(server, "STATE_FILE", tmp_state), mock.patch.object(
+                server, "UPLOADS_DIR", tmp_uploads
+            ), mock.patch.object(server, "PUBLIC_DIR", tmp_path):
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FamilyTreeHandler)
+                port = httpd.server_address[1]
+                th = threading.Thread(target=httpd.serve_forever, daemon=True)
+                th.start()
+                base_url = f"http://127.0.0.1:{port}"
+
+                def get_json(path, cookie_hdr=None):
+                    hdrs = {"Cookie": cookie_hdr} if cookie_hdr else {}
+                    req = urllib.request.Request(f"{base_url}{path}", headers=hdrs)
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                def post_json(path, payload, cookie_hdr=None):
+                    hdrs = {"Content-Type": "application/json"}
+                    if cookie_hdr:
+                        hdrs["Cookie"] = cookie_hdr
+                    req = urllib.request.Request(
+                        f"{base_url}{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=hdrs,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                owner_ck = _auth_cookie("martin.alvarez@gmail.com")
+                co_ck = _auth_cookie("elena.conti@gmail.com")
+                viewer_ck = _auth_cookie("lucia.alvarez@gmail.com")
+
+                try:
+                    # #1 y #5: Co-editor guarda layout personal (x=888, y=444), luego edita bio/foto/OCR
+                    owner_before = get_json("/api/family", cookie_hdr=owner_ck)
+                    abuelo_owner = copy.deepcopy(next(m for m in owner_before["members"] if m["id"] == "abuelo-pat"))
+                    orig_x, orig_y = abuelo_owner["x"], abuelo_owner["y"]
+
+                    post_json(
+                        "/api/family/positions",
+                        {"positions": {"abuelo-pat": {"x": 888, "y": 444}}},
+                        cookie_hdr=co_ck,
+                    )
+
+                    co_edit = copy.deepcopy(abuelo_owner)
+                    co_edit["x"] = 888
+                    co_edit["y"] = 444
+                    co_edit["bio"] = "Biografía editada por Co-editor."
+                    edit_res = post_json("/api/family/member", {"member": co_edit}, cookie_hdr=co_ck)
+                    self.assertEqual(edit_res["member"]["x"], 888)
+                    self.assertEqual(edit_res["member"]["y"], 444)
+
+                    owner_after = get_json("/api/family", cookie_hdr=owner_ck)
+                    abuelo_owner_after = next(m for m in owner_after["members"] if m["id"] == "abuelo-pat")
+                    self.assertEqual(abuelo_owner_after["x"], orig_x)
+                    self.assertEqual(abuelo_owner_after["y"], orig_y)
+                    self.assertEqual(abuelo_owner_after["bio"], "Biografía editada por Co-editor.")
+
+                    up_ph = post_json(
+                        "/api/family/upload",
+                        {"memberId": "abuelo-pat", "mediaType": "photo", "title": "Foto Co", "date": "1970", "dataUrl": png_b64},
+                        cookie_hdr=co_ck,
+                    )
+                    self.assertEqual(up_ph["member"]["x"], 888)
+                    ph_id = up_ph["member"]["photos"][-1]["id"]
+                    upd_ph = post_json(
+                        "/api/family/update-photo",
+                        {"memberId": "abuelo-pat", "photoId": ph_id, "title": "Foto Co 2", "year": "1971"},
+                        cookie_hdr=co_ck,
+                    )
+                    self.assertEqual(upd_ph["member"]["x"], 888)
+
+                    # #3: No se puede vincular a un hijo existente como pareja o hermano
+                    son_id = next(m["id"] for m in owner_before["members"] if "abuelo-pat" in (m.get("parentIds") or []))
+                    bad_rel_partner = copy.deepcopy(abuelo_owner_after)
+                    bad_rel_partner["partnerships"] = [{"partnerId": son_id, "order": 1, "status": "current"}]
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_p:
+                        post_json("/api/family/member", {"member": bad_rel_partner}, cookie_hdr=owner_ck)
+                    self.assertEqual(ctx_p.exception.code, 400)
+                    ctx_p.exception.close()
+
+                    bad_rel_sib = copy.deepcopy(abuelo_owner_after)
+                    bad_rel_sib["siblingIds"] = [son_id]
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_s:
+                        post_json("/api/family/member", {"member": bad_rel_sib}, cookie_hdr=owner_ck)
+                    self.assertEqual(ctx_s.exception.code, 400)
+                    ctx_s.exception.close()
+
+                    # #4: Reemplazar avatar y bioAudio mueve archivo previo a _papelera/
+                    av1_res = post_json(
+                        "/api/family/member",
+                        {"member": abuelo_owner_after, "avatarDataUrl": png_b64},
+                        cookie_hdr=owner_ck,
+                    )
+                    av1_url = av1_res["member"]["avatarUrl"]
+                    av2_res = post_json(
+                        "/api/family/member",
+                        {"member": av1_res["member"], "avatarDataUrl": png_b64_2},
+                        cookie_hdr=owner_ck,
+                    )
+                    av2_url = av2_res["member"]["avatarUrl"]
+                    self.assertNotEqual(av1_url, av2_url)
+                    self.assertFalse((tmp_uploads / av1_url.split("/uploads/", 1)[1]).exists())
+                    self.assertTrue((tmp_uploads / "_papelera").exists())
+                    self.assertTrue(any((tmp_uploads / "_papelera").rglob("*.png")))
+
+                    au1_res = post_json(
+                        "/api/family/upload",
+                        {"memberId": "abuelo-pat", "mediaType": "audio", "audioTarget": "bio", "title": "Voz 1", "dataUrl": wav_b64},
+                        cookie_hdr=owner_ck,
+                    )
+                    au1_url = au1_res["member"]["bioAudioUrl"]
+                    au2_res = post_json(
+                        "/api/family/upload",
+                        {"memberId": "abuelo-pat", "mediaType": "audio", "audioTarget": "bio", "title": "Voz 2", "dataUrl": wav_b64_2},
+                        cookie_hdr=owner_ck,
+                    )
+                    self.assertNotEqual(au1_url, au2_res["member"]["bioAudioUrl"])
+                    self.assertFalse((tmp_uploads / au1_url.split("/uploads/", 1)[1]).exists())
+                    self.assertTrue(any((tmp_uploads / "_papelera").rglob("*.wav")))
+
+                    # #4: Usuario exclusivo de otro árbol NO puede leer archivo huérfano en /uploads/, y Lector NO ve video pendiente
+                    t_other = post_json(
+                        "/api/trees",
+                        {"name": "Otro Árbol", "founderName": "Carolina Mendoza", "founderBirthYear": "1975"},
+                        cookie_hdr=co_ck,
+                    )
+                    t_other_id = t_other["tree"]["id"]
+                    post_json(
+                        "/api/family/permissions",
+                        {"treeId": t_other_id, "action": "add_viewer", "email": "otro.exclusivo@gmail.com"},
+                        cookie_hdr=co_ck,
+                    )
+                    other_ck = _auth_cookie("otro.exclusivo@gmail.com")
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_iso:
+                        urllib.request.urlopen(
+                            urllib.request.Request(f"{base_url}/uploads/drive_cartas/huerfano.txt", headers={"Cookie": other_ck}),
+                            timeout=5,
+                        )
+                    self.assertEqual(ctx_iso.exception.code, 403)
+                    ctx_iso.exception.close()
+
+                    pend_vid = post_json(
+                        "/api/family/upload",
+                        {"memberId": "abuelo-pat", "mediaType": "video", "title": "Priv", "youtubeUpload": False, "dataUrl": mp4_b64},
+                        cookie_hdr=co_ck,
+                    )
+                    pend_vid_url = "/" + pend_vid["member"]["videos"][-1]["videoUrl"].lstrip("./")
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_vread:
+                        urllib.request.urlopen(
+                            urllib.request.Request(f"{base_url}{pend_vid_url}", headers={"Cookie": viewer_ck}),
+                            timeout=5,
+                        )
+                    self.assertEqual(ctx_vread.exception.code, 403)
+                    ctx_vread.exception.close()
+
+                    # #6 y #11: theme devuelto en login y PIN revocado rechazado (403) en /api/session/theme
+                    demo_res = post_json("/api/session/demo", {"email": "elena.conti@gmail.com"})
+                    self.assertIn("theme", demo_res)
+                    post_json(
+                        "/api/family/access-codes",
+                        {"action": "create", "code": "PIN-TEMP", "label": "Temp", "role": "Lector", "days": 1},
+                        cookie_hdr=owner_ck,
+                    )
+                    pin_login = post_json("/api/family/auth-code", {"code": "PIN-TEMP", "name": "Inv"})
+                    self.assertIn("theme", pin_login)
+                    pin_ck = _auth_cookie("codigo:pin-temp", name="Inv")
+                    post_json(
+                        "/api/family/access-codes",
+                        {"action": "delete", "code": "PIN-TEMP"},
+                        cookie_hdr=owner_ck,
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_th:
+                        post_json("/api/session/theme", {"mode": "dark"}, cookie_hdr=pin_ck)
+                    self.assertEqual(ctx_th.exception.code, 403)
+                    ctx_th.exception.close()
+
+                    # #8: mediaType inválido -> 400 y enhancedDataUrl no deja archivo ocr-* huérfano si falla dataUrl de carta
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_mt:
+                        post_json(
+                            "/api/family/upload",
+                            {"memberId": "abuelo-pat", "mediaType": "raro", "dataUrl": png_b64},
+                            cookie_hdr=owner_ck,
+                        )
+                    self.assertEqual(ctx_mt.exception.code, 400)
+                    ctx_mt.exception.close()
+
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_bad_ltr:
+                        post_json(
+                            "/api/family/upload",
+                            {
+                                "memberId": "abuelo-pat",
+                                "mediaType": "letter",
+                                "dataUrl": "data:text/html;base64,PGI+",
+                                "enhancedDataUrl": png_b64,
+                            },
+                            cookie_hdr=owner_ck,
+                        )
+                    self.assertEqual(ctx_bad_ltr.exception.code, 400)
+                    ctx_bad_ltr.exception.close()
+                    self.assertEqual(list((tmp_uploads / "drive_cartas").glob("ocr-*")), [])
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

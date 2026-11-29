@@ -6,5 +6,7 @@ data/familia_estado.json
 data/familia_estado.json.tmp
 data/trees_index.json
 data/tree_*.json
+data/user_prefs.json
+data/user_prefs.json.tmp
 data/*.tmp
 public/uploads/

@@ -222,7 +222,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 22. Mostrar hermanos en el panel lateral de la infografía
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Mostrar la información de los hermanos dentro del panel lateral de la infografía (`#member-drawer`) y la vista foco. No es necesario unirlos mediante líneas adicionales en el mapa, pero deben figurar visibles en la ficha del familiar.
 - **Propuesta técnica:**
   - Calcular la lista de hermanos tanto por coincidencia en `parentIds` (hermanos y medio hermanos) como por vínculos explícitos `siblingIds`.
@@ -233,7 +233,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 23. Permitir agregar hermanos directamente (con o sin padres establecidos)
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Permitir agregar hermanos solamente, ya sea que compartan padres o no con otro pariente (por ejemplo, hermanos de abuelos sin bisabuelos establecidos desde la vista del propietario), pudiendo luego completar normalmente sus correspondientes familias (parejas, hijos, etc.).
 - **Propuesta técnica:**
   - Incorporar el campo recíproco `siblingIds` en cada integrante, sincronizado en `sync_member_into_tree()` y limpiado en `remove_member_from_tree()`.
@@ -245,7 +245,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 24. Orden del mapa independiente por Co-editor y estructura global exclusiva del Propietario
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Hacer que la disposición de las fichas en el mapa sea independiente para cada Co-editor: si un Co-editor mueve fichas de lugar, esa organización debe quedar guardada únicamente para ese usuario. Solo el Propietario puede fijar la estructura base compartida para todos los usuarios, incluidos los co-editores.
 - **Propuesta técnica:**
   - Guardar un diccionario `userLayouts[userEmail]` (`{ memberId: { x, y } }`) en el JSON del árbol cuando el actor en `POST /api/family/positions` sea `Co-editor`; cuando sea `Propietario`, actualizar las coordenadas base (`member.x`, `member.y`).
@@ -257,7 +257,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 25. Corregir desborde horizontal del cuadro de texto en el formulario de carga de archivos
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** El `<textarea>` redimensionable del formulario de carga de archivos (`#form-upload-media`) permite estirarse hacia afuera de los márgenes del modal. Debe limitarse el redimensionamiento para que solo se extienda verticalmente hacia abajo (o ensanchar levemente el modal completo dentro de los márgenes).
 - **Propuesta técnica:**
   - Fijar `resize: vertical; max-width: 100%; box-sizing: border-box;` en `.modal-form textarea` y otorgar un ancho máximo más cómodo al modal de carga en escritorio.
@@ -267,7 +267,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 26. Aprobación del Propietario para videos "solo Drive" de Co-editores y migración Drive → YouTube
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Los videos que los Co-editores definan subir únicamente al Drive del Propietario deberán requerir aprobación del titular; si la solicitud es rechazada, el video se envía a la papelera (`_papelera/`). De igual modo, un video ya cargado en Drive deberá poder subirse/migrarse luego a YouTube (Oculto) para liberar espacio del Drive.
 - **Propuesta técnica:**
   - Extender `pendingApprovals` con el tipo `approve_drive_video` cuando un Co-editor sube un video con `youtubeUpload: false` (quedando pendiente de aprobación; si se rechaza, mover archivo físico con `move_upload_to_trash()`).
@@ -279,7 +279,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 27. Actualización automática del campo "Rol / parentesco" y datos derivados en tarjetas
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Actualizar automáticamente el campo *"Rol / parentesco"* y cualquier otro campo derivado que se muestre en las tarjetas cuando cambie algún parámetro de la biografía o estado vincular del pariente (por ejemplo, al pasar una nupcia de pareja actual a ex-pareja, actualizar *"Pareja de…"* a *"Ex-pareja de…"* o *"Viudo/a de…"*).
 - **Propuesta técnica:**
   - Centralizar el recalculo/sincronización de etiquetas derivadas de rol/parentesco en `sync_member_into_tree()` y en el renderizado de tarjetas, vista foco y ficha lateral cuando el rol derive de una relación existente.
@@ -289,7 +289,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 28. Reglas estrictas de cardinalidad y parentesco (tope de 2 padres sin duplicados)
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Impedir agregar parientes en vínculos que ya están completos o habilitados: un padre puede tener muchos hijos, pero un hijo no puede tener más de 2 padres. Cuando una persona ya tiene sus 2 padres definidos, no debe ofrecerse agregar un tercero sino editar los padres actualmente cargados. Ante una separación entre padres, solo cambia la relación entre los adultos (`♥` → `♡`), conservando ambos padres del hijo. Aplicar reglas equivalentes de no-duplicación y coherencia al resto de parentescos (evitar auto-vínculos, ciclos ancestrales y relaciones duplicadas).
 - **Propuesta técnica:**
   - Validar en backend (`sync_member_into_tree()` / `_post_member()`) el tope `len(parentIds) <= 2`, ausencia de ciclos generacionales y vínculos únicos.
@@ -300,7 +300,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 29. Reemplazar "Generación 1, 2, 3…" por niveles genealógicos dinámicos
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Eliminar el sistema numérico fijo (*Generación 1, 2, 3…*) y reemplazarlo por niveles genealógicos nombrados (*Tatarabuelos, Bisabuelos, Abuelos, Padres, Hijos, Nietos, Bisnietos, Tataranietos…*) que se creen o actualicen dinámicamente a medida que se cargan familiares en niveles superiores o inferiores.
 - **Propuesta técnica:**
   - Conservar un índice entero relativo (admitiendo valores negativos y positivos al agregar ancestros o descendientes) y traducirlo dinámicamente en `getGenerationLabel()` según la generación de referencia del árbol, actualizando bandas del mapa, vista lista, vista foco y selectores del formulario sin romper IDs existentes.
@@ -311,7 +311,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 30. Advertencias de eliminación por apartado, vista previa en aprobaciones y código de referencia por archivo
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:**
   - Mostrar las advertencias de eliminación pendiente dentro de cada apartado específico del panel lateral (fotos, videos, cartas o audios).
   - En la notificación que llega al panel del Propietario, incluir un modo para previsualizar el material que se pretende eliminar.
@@ -326,7 +326,7 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 31. En sugerencias, permitir editar solo el nombre y registrar identidad real de sesión
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** En el campo de sugerencias enviadas por cualquier persona (incluido el Propietario), solo debe poder editarse su nombre visible. La notificación que llega al panel debe mostrar automáticamente la cuenta de Google asociada al perfil o, en su defecto, el perfil/nombre y código preestablecido con el que ingresó al árbol.
 - **Propuesta técnica:**
   - Mantener editable únicamente `#comment-author-input` en `#modal-comment` y adjuntar en `_post_comments()` los metadatos verificados de la sesión (`sessionEmail`, método Google o código/etiqueta PIN), mostrándolos en `renderCommentsInbox()`.
@@ -336,9 +336,24 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 32. Temas del lienzo por usuario (claro, oscuro y color personalizado)
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Implementar temas visuales en el lienzo (*Claro*, *Oscuro* y *Color personalizado*). Esta configuración debe guardarse por usuario de forma privada y nadie más puede modificarla, ni siquiera el Propietario.
 - **Propuesta técnica:**
   - Definir variantes por variables CSS en `:root` (`[data-theme="light"]`, `[data-theme="dark"]`, `[data-theme="custom"]` con color personalizado) y persistir la preferencia exclusivamente para el usuario activo (`localStorage` por perfil + opcionalmente preferencia privada por sesión en `server.py` editable solo por su titular).
 - **Archivos involucrados:**
   - `public/styles.css`, `public/index.html`, `public/app.js`, `server.py`
+
+---
+
+## 33. Auditoría Ponytail: aislamiento de layouts/medios, validaciones, caché, PWA 100% offline y cobertura de tests
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Corrección integral de los 13 hallazgos detectados tras implementar los pendientes 22–32 para reforzar consistencia de layouts, seguridad de archivos subidos, eficiencia en servidor, operación 100% offline y cobertura automática.
+- **Mejoras implementadas:**
+  - **Layouts Co-editor vs. Propietario:** `_post_member()`, `_post_upload()`, `_post_update_photo()`, `_post_update_letter_ocr()` y `_post_link_tree()` preservan las coordenadas globales del Propietario y devuelven al Co-editor su layout personal; `setupMemberModal()` solo persiste posiciones tras `ensurePositiveCanvasCoordinates()` cuando hubo desplazamiento real y el actor es Propietario.
+  - **Validación genealógica estricta:** `validate_family_relations()` contempla hijos ya existentes en el árbol para impedir que un padre/madre sea vinculado como pareja o hermano/a de su propio hijo/a.
+  - **Medios, `_papelera/` y caché de lecturas:** reemplazar `avatarUrl`, `bioAudioUrl` o `customAudioUrl` envía el archivo previo a `_papelera/`; `_can_read_upload_path()` restringe archivos huérfanos únicamente a usuarios de `"default"` y oculta videos `pending` a lectores; `_get_cached_trees_and_uploads()` cachea el mapa de permisos/archivos con invalidación automática al guardar.
+  - **Endurecimiento de carga y sesiones:** `_post_upload()` valida tempranamente `mediaType` antes de escribir en disco, pospone `enhancedDataUrl` hasta validar la carta y verifica `target_letter` antes de guardar audios; `POST /api/session/theme` rechaza sesiones/PINs revocados (`403`); `/api/session/demo` y `/api/family/auth-code` devuelven `theme` directamente evitando consultas extra.
+  - **UI y PWA 100% offline:** vista previa en vivo del rol derivado al editar estado vital/fallecimiento, visualización de todas las alertas pendientes acumuladas por carta (`letter`, `letter_audio`, `cloud_ocr`) y reemplazo completo del CDN de Tailwind por utilidades locales en `public/styles.css` (Service Worker `v17`).
+  - **Cobertura de tests:** suite ampliada a 15 pruebas en `test_server.py` cubriendo limpieza de `siblingIds`/`userLayouts`, roles derivados de viudez/fallecimiento y todas las regresiones anteriores.
+- **Archivos involucrados:**
+  - `server.py`, `test_server.py`, `public/index.html`, `public/styles.css`, `public/app.js`, `public/sw.js`

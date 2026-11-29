@@ -104,6 +104,7 @@ const state = {
   readerComments: [],
   currentAccessRole: null,
   currentDisplayName: "",
+  canvasTheme: { mode: "light", customColor: "#f4efe6" },
 
   // Recorte circular de retrato (Punto 5)
   avatarCrop: {
@@ -121,22 +122,25 @@ const state = {
 const NODE_WIDTH = 235;
 const NODE_HEIGHT = 122;
 
-const GENERATION_NAMES = {
-  "-2": "NIVEL -2 · TATARA-TATARABUELOS",
-  "-1": "NIVEL -1 · TATARABUELOS (Raíces Históricas)",
-  "0": "NIVEL 0 · BISABUELOS",
-  "1": "1ª GENERACIÓN · LOS ABUELOS",
-  "2": "2ª GENERACIÓN · PADRES Y TÍOS",
-  "3": "3ª GENERACIÓN · HERMANOS Y PRIMOS",
-  "4": "4ª GENERACIÓN · HIJOS Y SOBRINOS",
-  "5": "5ª GENERACIÓN · NIETOS",
-  "6": "6ª GENERACIÓN · BISNIETOS"
+const GENERATION_OFFSET_LABELS = {
+  "-3": "Trastatarabuelos",
+  "-2": "Tatara-tatarabuelos",
+  "-1": "Tatarabuelos",
+  "0": "Bisabuelos",
+  "1": "Abuelos",
+  "2": "Padres y Tíos",
+  "3": "Hermanos y Primos",
+  "4": "Hijos y Sobrinos",
+  "5": "Nietos",
+  "6": "Bisnietos",
+  "7": "Tataranietos"
 };
 
 document.addEventListener("DOMContentLoaded", async () => {
   registerServiceWorker();
   setupAuthEvents();
   setupSidebarAndToolbarEvents();
+  setupCanvasThemeUI();
   setupViewsDrawer();
   setupMultiTreeUI();
   setupCanvasInteractions();
@@ -398,6 +402,7 @@ function isCurrentUserOwner() {
 
 function canCurrentUserEdit() {
   const meta = getMetadata();
+  if (meta.crossTreeReadOnly) return false;
   const email = state.currentUserEmail.toLowerCase();
   if (email === meta.ownerEmail.toLowerCase()) return true;
   if (meta.coEditors.some((ce) => ce.toLowerCase() === email)) return true;
@@ -468,6 +473,10 @@ function updateRoleUI() {
   }
 
   if (editorGroup) editorGroup.classList.toggle("hidden", !canEdit);
+  const resetPersonalBtn = document.getElementById("btn-reset-personal-layout");
+  if (resetPersonalBtn) {
+    resetPersonalBtn.classList.toggle("hidden", !(!isOwner && canEdit && Boolean(getMetadata().hasPersonalLayout)));
+  }
   if (editorQuickIcons) editorQuickIcons.classList.toggle("hidden", !canEdit);
   // Punto 7: Bloquear acceso de Lectores a "Administración y Seguridad" incluso en modo local
   if (adminSecuritySection) adminSecuritySection.classList.toggle("hidden", !canEdit);
@@ -738,24 +747,81 @@ function arePartnersLinked(m1, m2) {
 }
 
 /* ==========================================================================
-   SUBNIVELES GENERACIONALES DINÁMICOS (TATARABUELOS A BISNIETOS)
+   NIVELES GENEALÓGICOS DINÁMICOS Y HERMANOS (PUNTOS 22, 23, 27 & 29)
    ========================================================================== */
 function getGenerationLabel(gen) {
-  const key = String(gen);
-  if (GENERATION_NAMES[key]) return GENERATION_NAMES[key];
-  if (gen < -2) return `NIVEL ${gen} · ANCESTROS REMOTOS`;
-  return `GENERACIÓN ${gen} · DESCENDIENTES`;
+  const refGen = Number(getMetadata().referenceGeneration ?? 1);
+  const gNum = Number.isFinite(Number(gen)) ? Number(gen) : 1;
+  const offset = gNum - refGen + 1;
+  const key = String(offset);
+  if (GENERATION_OFFSET_LABELS[key]) return GENERATION_OFFSET_LABELS[key];
+  if (offset < -3) return `Ancestros (${Math.abs(offset)} niveles arriba)`;
+  return `Descendientes (${offset} niveles abajo)`;
+}
+
+function getMemberSiblings(member) {
+  if (!member) return [];
+  const myParents = member.parentIds || [];
+  const explicitSet = new Set(member.siblingIds || []);
+  const results = [];
+  const seen = new Set();
+
+  state.members.forEach((other) => {
+    if (!other || other.id === member.id || seen.has(other.id)) return;
+    const otherParents = other.parentIds || [];
+    const sharedCount = myParents.filter((pid) => otherParents.includes(pid)).length;
+    const isExplicit = explicitSet.has(other.id) || (other.siblingIds || []).includes(member.id);
+    if (sharedCount > 0 || isExplicit) {
+      seen.add(other.id);
+      const isHalf = sharedCount === 1 && myParents.length === 2 && otherParents.length === 2 && !isExplicit;
+      results.push({ member: other, isHalf });
+    }
+  });
+  return results;
+}
+
+function buildDerivedRoleLabel(roleText, partnerships, selfDeathYear = "Presente") {
+  const raw = String(roleText || "").trim();
+  const re = /^(pareja|ex-pareja|cónyuge|conyuge|viudo\/a|viudo|viuda)\s+(?:\(†\)\s+)?de\s+(.+?)(?:\s*\(\d+ª[^)]*\))?$/i;
+  const match = raw.match(re);
+  if (!match || !Array.isArray(partnerships) || partnerships.length === 0) return raw;
+
+  const refName = match[2].trim().toLowerCase();
+  const byId = Object.fromEntries(state.members.map((m) => [m.id, m]));
+  let targetP = partnerships.find((p) => {
+    const partner = byId[p.partnerId];
+    if (!partner) return false;
+    const full = (partner.name || "").trim().toLowerCase();
+    const first = full.split(/\s+/)[0] || "";
+    return first === refName || full === refName || full.startsWith(refName);
+  });
+  if (!targetP && partnerships.length === 1) targetP = partnerships[0];
+  if (!targetP || !byId[targetP.partnerId]) return raw;
+
+  const partnerFirst = (byId[targetP.partnerId].name || "").trim().split(/\s+/)[0] || match[2].trim();
+  const ord = Number(targetP.order || 1);
+  const st = targetP.status || "current";
+  const ordSuffix = ord > 1 ? ` (${ord}ª ${st === "current" ? "♥" : st === "previous" ? "♡" : "†"})` : "";
+
+  if (st === "previous") return `Ex-pareja de ${partnerFirst}${ordSuffix}`;
+  if (st === "deceased") {
+    const selfAlive = (selfDeathYear || "Presente") === "Presente";
+    return `${selfAlive ? "Viudo/a de" : "Cónyuge (†) de"} ${partnerFirst}${ordSuffix}`;
+  }
+  return `Pareja de ${partnerFirst}${ordSuffix}`;
 }
 
 function ensurePositiveCanvasCoordinates() {
-  if (state.members.length === 0) return;
+  if (state.members.length === 0) return false;
   const minY = Math.min(...state.members.map((m) => m.y));
   if (minY < 75) {
     const shiftY = 100 - minY;
     state.members.forEach((m) => {
       m.y += shiftY;
     });
+    return true;
   }
+  return false;
 }
 
 function getIdealYForGeneration(targetGen) {
@@ -868,7 +934,10 @@ function renderNodes() {
 
   const byId = Object.fromEntries(state.members.map((m) => [m.id, m]));
   const pendingDeleteIds = new Set(
-    (state.pendingApprovals || []).map((r) => r.targetMemberId)
+    (state.pendingApprovals || []).filter((r) => (r.type || "delete_member") === "delete_member").map((r) => r.targetMemberId)
+  );
+  const pendingMediaIds = new Set(
+    (state.pendingApprovals || []).filter((r) => r.type && r.type !== "delete_member").map((r) => r.targetMemberId)
   );
 
   state.members.forEach((member) => {
@@ -916,7 +985,9 @@ function renderNodes() {
     }
 
     if (pendingDeleteIds.has(member.id)) {
-      badgesHTML += `<span class="media-pill" style="background:#fdeceb;border-color:#f3b7b3;color:#8f2620;">⏳ En revisión</span>`;
+      badgesHTML += `<span class="media-pill" style="background:#fdeceb;border-color:#f3b7b3;color:#8f2620;">⏳ Baja pendiente</span>`;
+    } else if (pendingMediaIds.has(member.id)) {
+      badgesHTML += `<span class="media-pill" style="background:#fff4ed;border-color:#f5c2a3;color:#9a3412;">⏳ Archivo en revisión</span>`;
     } else if (lettersCount > 0) {
       badgesHTML += `<span class="media-pill has-voice">✉️ ${lettersCount} · 🔊 Voz</span>`;
     } else {
@@ -1372,7 +1443,12 @@ async function saveNodePositions() {
   state.members.forEach((m) => {
     positions[m.id] = { x: m.x, y: m.y };
   });
-  await apiPost("/api/family/positions", { positions }, { silent: true });
+  const json = await apiPost("/api/family/positions", { positions }, { silent: true });
+  if (json.ok && json.scope === "personal") {
+    getMetadata().hasPersonalLayout = true;
+    updateRoleUI();
+    showToast("📌 Posición guardada solo en tu vista personal (el orden global del Propietario no cambia)");
+  }
 }
 
 function fitTreeToScreen(smooth = true) {
@@ -1450,6 +1526,49 @@ function renderMinimap() {
 /* ==========================================================================
    PANEL DESLIZABLE DEL FAMILIAR (CABECERA COMPACTA + 80% MULTIMEDIA)
    ========================================================================== */
+function findPendingMediaApprovals(memberId, mediaTypes, mediaId) {
+  const types = Array.isArray(mediaTypes) ? mediaTypes : [mediaTypes];
+  return (state.pendingApprovals || []).filter(
+    (r) =>
+      r.targetMemberId === memberId &&
+      r.type !== "delete_member" &&
+      (types.includes(r.mediaType) || (types.includes("letter") && r.type === "cloud_ocr")) &&
+      (r.mediaId === mediaId || r.targetLetterId === mediaId)
+  );
+}
+
+function findPendingMediaApproval(memberId, mediaType, mediaId) {
+  return findPendingMediaApprovals(memberId, [mediaType], mediaId)[0];
+}
+
+function renderPendingMediaBannerHTML(req) {
+  if (!req) return "";
+  const isApproveVideo = req.type === "approve_drive_video";
+  const isCloudOcr = req.type === "cloud_ocr";
+  const msg = isApproveVideo
+    ? `⏳ <strong>Video "solo Drive" pendiente de autorización</strong> del Propietario.`
+    : isCloudOcr
+    ? `⏳ <strong>OCR IA en la nube solicitado</strong> por <em>${escapeHTML(req.requestedBy)}</em>.`
+    : `⏳ <strong>Eliminación pendiente</strong> solicitada por <em>${escapeHTML(req.requestedBy)}</em> (${escapeHTML(req.reason || "")}).`;
+  const ownerBtns = isCurrentUserOwner()
+    ? `<div style="margin-top:5px;display:flex;gap:6px;flex-wrap:wrap;">
+         <button type="button" class="btn-primary text-[11px] py-0.5 px-2" data-inline-approve="${escapeHTML(req.id)}" data-inline-type="${escapeHTML(req.type)}">✅ Aprobar</button>
+         <button type="button" class="btn-ghost text-[11px] py-0.5 px-2 bg-white" data-inline-reject="${escapeHTML(req.id)}" data-inline-type="${escapeHTML(req.type)}">❌ Rechazar</button>
+       </div>`
+    : "";
+  return `<div class="media-pending-banner">${msg}${ownerBtns}</div>`;
+}
+
+function bindInlineApprovalButtons(container) {
+  if (!container) return;
+  container.querySelectorAll("[data-inline-approve]").forEach((btn) => {
+    btn.addEventListener("click", () => resolveApprovalRequest(btn.dataset.inlineApprove, "approve", btn.dataset.inlineType, btn));
+  });
+  container.querySelectorAll("[data-inline-reject]").forEach((btn) => {
+    btn.addEventListener("click", () => resolveApprovalRequest(btn.dataset.inlineReject, "reject", btn.dataset.inlineType, btn));
+  });
+}
+
 function openMemberDrawer(memberId) {
   stopVoicePlayback();
   state.selectedMemberId = memberId;
@@ -1470,7 +1589,7 @@ function openMemberDrawer(memberId) {
   backdrop?.classList.remove("hidden");
 
   document.getElementById("drawer-portrait").innerHTML = renderPortraitSVG(member);
-  document.getElementById("drawer-role").textContent = `${member.role} · Nivel ${member.generation}`;
+  document.getElementById("drawer-role").textContent = `${member.role} · ${getGenerationLabel(member.generation)}`;
   document.getElementById("drawer-years").textContent = formatMemberYearsWithAge(member);
   document.getElementById("drawer-name").textContent = member.name;
   document.getElementById("drawer-nickname").textContent = `“${member.nickname}” · ${member.occupation}`;
@@ -1479,14 +1598,26 @@ function openMemberDrawer(memberId) {
   document.getElementById("bio-occupation").textContent = member.occupation || "—";
   document.getElementById("bio-text").textContent = member.bio || "";
 
-  // Mostrar aviso si este familiar tiene una solicitud de eliminación pendiente de validación
-  const pendingReq = (state.pendingApprovals || []).find((r) => r.targetMemberId === member.id);
+  // Punto 28: Si ya tiene 2 padres cargados, ofrecer editar los actuales en lugar de agregar un 3º
+  const addParentBtn = document.getElementById("btn-add-parent-to-member");
+  if (addParentBtn) {
+    const hasMaxParents = (member.parentIds || []).length >= 2;
+    addParentBtn.textContent = hasMaxParents ? "✏️ Editar padres" : "⬆️+ Padre";
+    addParentBtn.title = hasMaxParents
+      ? "Ya tiene 2 padres cargados. Editá los padres actuales."
+      : "Añadir Padre/Madre (Nivel superior)";
+  }
+
+  // Punto 30: Alerta superior exclusiva para baja de familiar (type === "delete_member")
+  const pendingReq = (state.pendingApprovals || []).find(
+    (r) => r.targetMemberId === member.id && (r.type || "delete_member") === "delete_member"
+  );
   const alertBox = document.getElementById("drawer-pending-delete-alert");
   if (alertBox) {
     if (pendingReq) {
       alertBox.classList.remove("hidden");
       alertBox.innerHTML = `
-        ⏳ <strong>Eliminación en validación:</strong> Solicitada por <em>${escapeHTML(pendingReq.requestedBy)}</em> (${escapeHTML(pendingReq.reason)}).
+        ⏳ <strong>Eliminación del familiar en validación:</strong> Solicitada por <em>${escapeHTML(pendingReq.requestedBy)}</em> (${escapeHTML(pendingReq.reason)}).
         ${
           isCurrentUserOwner()
             ? `<div style="margin-top:6px;display:flex;gap:6px;">
@@ -1497,15 +1628,40 @@ function openMemberDrawer(memberId) {
         }
       `;
       alertBox.querySelector("#btn-inline-approve-del")?.addEventListener("click", () => {
-        resolveApprovalRequest(pendingReq.id, "approve");
+        resolveApprovalRequest(pendingReq.id, "approve", "delete_member");
       });
       alertBox.querySelector("#btn-inline-reject-del")?.addEventListener("click", () => {
-        resolveApprovalRequest(pendingReq.id, "reject");
+        resolveApprovalRequest(pendingReq.id, "reject", "delete_member");
       });
     } else {
       alertBox.classList.add("hidden");
     }
   }
+
+  // Indicadores de aprobación pendiente por apartado (Bio, Voz/Cartas, Fotos, Videos)
+  const memberReqs = (state.pendingApprovals || []).filter((r) => r.targetMemberId === member.id);
+  document.getElementById("tab-pending-bio")?.classList.toggle(
+    "hidden",
+    !memberReqs.some((r) => r.type === "delete_media" && r.mediaType === "bio_audio")
+  );
+  document.getElementById("tab-pending-letters")?.classList.toggle(
+    "hidden",
+    !memberReqs.some(
+      (r) =>
+        r.type === "cloud_ocr" ||
+        (r.type === "delete_media" && (r.mediaType === "letter" || r.mediaType === "letter_audio"))
+    )
+  );
+  document.getElementById("tab-pending-photos")?.classList.toggle(
+    "hidden",
+    !memberReqs.some((r) => r.type === "delete_media" && r.mediaType === "photo")
+  );
+  document.getElementById("tab-pending-videos")?.classList.toggle(
+    "hidden",
+    !memberReqs.some(
+      (r) => (r.type === "delete_media" && r.mediaType === "video") || r.type === "approve_drive_video"
+    )
+  );
 
   renderFamilyRelationshipChips(member);
 
@@ -1534,9 +1690,14 @@ function renderMemberBioAudio(member) {
   if (!container) return;
 
   const hasCustomAudio = Boolean(member.bioAudioUrl);
+  const bioRefBadge =
+    hasCustomAudio && member.bioAudioRefCode
+      ? ` <span class="media-ref-code">${escapeHTML(member.bioAudioRefCode)}</span>`
+      : "";
   const subtitle = hasCustomAudio
     ? `🎙️ ${escapeHTML(member.bioAudioTitle || "Grabación original en Drive")} (${escapeHTML(member.bioAudioSizeKB || 40)} KB)`
     : `🔊 Voz en español generada desde la biografía`;
+  const pendingBioReq = hasCustomAudio ? findPendingMediaApproval(member.id, "bio_audio", "bio") : null;
 
   const uploadBtnHTML = canCurrentUserEdit()
     ? `<div class="flex items-center gap-1 shrink-0">
@@ -1555,14 +1716,16 @@ function renderMemberBioAudio(member) {
         </button>
         <div class="min-w-0">
           <div class="text-xs font-bold text-white truncate">
-            ${hasCustomAudio ? "Audio de Biografía (Real)" : "Escuchar Biografía en Español"}
+            ${hasCustomAudio ? "Audio de Biografía (Real)" : "Escuchar Biografía en Español"}${bioRefBadge}
           </div>
           <div class="text-[11px] text-amber-100/80 truncate">${subtitle}</div>
         </div>
       </div>
       ${uploadBtnHTML}
     </div>
+    ${renderPendingMediaBannerHTML(pendingBioReq)}
   `;
+  bindInlineApprovalButtons(container);
 
   container.querySelector("#btn-play-bio-audio")?.addEventListener("click", (e) => {
     const btn = e.currentTarget;
@@ -1639,6 +1802,15 @@ function renderFamilyRelationshipChips(member) {
 
   (member.parentIds || []).forEach((pid) => {
     if (byId[pid]) chips.push({ label: `⬆️ Padre/Madre: ${byId[pid].name}`, id: pid, cls: "" });
+  });
+
+  // Punto 22: Mostrar hermanos y medio hermanos en el panel lateral de la infografía
+  getMemberSiblings(member).forEach(({ member: sib, isHalf }) => {
+    chips.push({
+      label: `↔️ ${isHalf ? "Medio hermano/a" : "Hermano/a"}: ${sib.name}`,
+      id: sib.id,
+      cls: "chip-sibling"
+    });
   });
 
   state.members
@@ -1799,6 +1971,13 @@ function renderMemberLetters(member) {
              </button>`
           : "";
 
+        const pendingLetterReqs = findPendingMediaApprovals(
+          member.id,
+          ["letter", "letter_audio"],
+          letter.id
+        );
+        const refTagHTML = letter.refCode ? `<span class="media-ref-code">${escapeHTML(letter.refCode)}</span>` : "";
+
         return `
           <div class="letter-block" data-letter-id="${escapeHTML(letter.id)}">
             <div class="voice-player-box">
@@ -1808,7 +1987,7 @@ function renderMemberLetters(member) {
                 </button>
                 <div class="voice-meta">
                   <div class="voice-title">${hasCustomAudio ? `🎙️ Audio original · ${escapeHTML(letter.customAudioTitle || letter.title)}` : `🔊 ${escapeHTML(voice.label)}`}</div>
-                  <div class="voice-subtitle">${hasCustomAudio ? `Grabación real en Drive (${escapeHTML(letter.customAudioSizeKB || 35)} KB)` : `${escapeHTML(voice.sampleSource)} · Español (${escapeHTML(letter.driveSizeKB || 18)} KB)`}</div>
+                  <div class="voice-subtitle">${hasCustomAudio ? `Grabación real en Drive (${escapeHTML(letter.customAudioSizeKB || 35)} KB)${letter.customAudioRefCode ? ` · ${escapeHTML(letter.customAudioRefCode)}` : ""}` : `${escapeHTML(voice.sampleSource)} · Español (${escapeHTML(letter.driveSizeKB || 18)} KB)`}</div>
                 </div>
               </div>
               <div class="waveform-bars" id="waveform-${escapeHTML(letter.id)}">
@@ -1820,7 +1999,7 @@ function renderMemberLetters(member) {
               <div class="paper-header">
                 <div>
                   <strong>${escapeHTML(letter.title)}</strong>
-                  <div class="paper-date">${escapeHTML(letter.location || "")} · ${escapeHTML(letter.date)}</div>
+                  <div class="paper-date">${escapeHTML(letter.location || "")} · ${escapeHTML(letter.date)} ${refTagHTML}</div>
                 </div>
                 <div class="flex items-center gap-1 flex-wrap justify-end">
                   ${ocrBadgeHTML}
@@ -1828,6 +2007,7 @@ function renderMemberLetters(member) {
                 </div>
               </div>
 
+              ${pendingLetterReqs.map((r) => renderPendingMediaBannerHTML(r)).join("")}
               ${scanImgHTML}
               ${docLinksHTML}
 
@@ -1911,6 +2091,7 @@ function renderMemberLetters(member) {
       renderMemberLetters(member);
     });
   });
+  bindInlineApprovalButtons(container);
 }
 
 /* ==========================================================================
@@ -2148,6 +2329,9 @@ function renderMemberPhotos(member) {
             ? `<img src="${escapeHTML(ph.imageUrl)}" alt="${escapeHTML(ph.title)}" style="width:100%;height:100%;object-fit:cover;display:block;" />`
             : renderVintagePhotoSVG(ph, member);
 
+          const pendingPhotoReq = findPendingMediaApproval(member.id, "photo", ph.id);
+          const refTag = ph.refCode ? `<span class="media-ref-code">${escapeHTML(ph.refCode)}</span>` : "";
+
           return `
             <div class="photo-card">
               <div class="photo-frame photo-card-clickable" data-open-photo="${escapeHTML(ph.id)}" title="Tocar para ver en tamaño completo y hacer zoom">
@@ -2158,6 +2342,7 @@ function renderMemberPhotos(member) {
                 <span class="years-badge">${escapeHTML(ph.year)}</span>
               </div>
               <p class="photo-caption">${escapeHTML(ph.caption)}</p>
+              ${renderPendingMediaBannerHTML(pendingPhotoReq)}
               <div class="flex flex-wrap items-center justify-between gap-1.5 mt-2 pt-1.5 border-t border-stone-200/80">
                 <button type="button" class="btn-secondary text-[11px] py-1 px-2" data-open-photo="${escapeHTML(ph.id)}">
                   🔍 Ver / Zoom
@@ -2173,8 +2358,9 @@ function renderMemberPhotos(member) {
                   }
                 </div>
               </div>
-              <div style="margin-top:6px;font-size:11px;color:var(--accent-green);">
-                ☁️ ${escapeHTML(ph.drivePath || `Drive / Fotos / ${member.name}`)} (${escapeHTML(ph.sizeKB || 15)} KB)
+              <div style="margin-top:6px;font-size:11px;color:var(--accent-green);display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span>☁️ ${escapeHTML(ph.drivePath || `Drive / Fotos / ${member.name}`)} (${escapeHTML(ph.sizeKB || 15)} KB)</span>
+                ${refTag}
               </div>
             </div>
           `;
@@ -2211,6 +2397,7 @@ function renderMemberPhotos(member) {
       if (photo) requestOrExecuteMediaDeletion(member, "photo", photo.id, photo.title || "Fotografía");
     });
   });
+  bindInlineApprovalButtons(container);
 }
 
 /* ==========================================================================
@@ -2496,12 +2683,15 @@ function renderMemberVideos(member) {
       videos
         .map((v) => {
           const isYoutube = v.uploadedToYoutube !== false && Boolean(v.youtubeUnlistedId || v.uploadedToYoutube);
+          const isPendingApproval = v.approvalStatus === "pending";
           const sourceBadge = isYoutube
             ? `🎬 YouTube Oculto (ID: ${escapeHTML(v.youtubeUnlistedId || "Activo")})`
+            : isPendingApproval
+            ? `⏳ Solo Drive · Esperando aprobación del Propietario`
             : `☁️ Solo en Google Drive del Propietario`;
 
           const videoPlayerBody = v.videoUrl
-            ? `<video src="${escapeHTML(v.videoUrl)}" controls style="width:100%;max-height:200px;background:#000;"></video>`
+            ? `<video src="${escapeHTML(v.videoUrl)}" controls preload="metadata" style="width:100%;max-height:200px;background:#000;"></video>`
             : `
               <div class="video-screen" id="vscreen-${escapeHTML(v.id)}">
                 <div style="font-size:30px;margin-bottom:6px;">${isYoutube ? "🎬" : "☁️"}</div>
@@ -2513,12 +2703,22 @@ function renderMemberVideos(member) {
               </div>
             `;
 
+          const pendingVidReq = findPendingMediaApproval(member.id, "video", v.id);
+          const refTag = v.refCode ? `<span class="media-ref-code" style="color:#f0dec6;border-color:#6e5b4b;">${escapeHTML(v.refCode)}</span>` : "";
+          const migrateBtn =
+            canCurrentUserEdit() && (!isYoutube || Boolean(v.videoUrl))
+              ? `<button type="button" class="btn-secondary text-[11px] py-0.5 px-2" data-migrate-yt="${escapeHTML(v.id)}" title="Subir/vincular a YouTube Oculto y liberar espacio del Drive">🎬 Migrar a YT</button>`
+              : "";
+
           return `
             <div class="video-card">
               ${videoPlayerBody}
-              <div class="video-controls-bar">
-                <span>${sourceBadge}</span>
-                <div class="flex items-center gap-2">
+              <div class="video-controls-bar" style="flex-wrap:wrap;gap:6px;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span>${sourceBadge}</span>
+                  ${refTag}
+                </div>
+                <div class="flex items-center gap-2 flex-wrap">
                   ${
                     isYoutube
                       ? `<label>
@@ -2531,6 +2731,7 @@ function renderMemberVideos(member) {
                          </label>`
                       : `<span style="font-size:11px;color:#cbbba4;">📁 Directo de Drive</span>`
                   }
+                  ${migrateBtn}
                   ${
                     canCurrentUserEdit()
                       ? `<button type="button" class="btn-ghost text-[11px] py-0.5 px-2 text-red-300" data-delete-video="${escapeHTML(v.id)}" title="Eliminar video">🗑️</button>`
@@ -2538,6 +2739,7 @@ function renderMemberVideos(member) {
                   }
                 </div>
               </div>
+              ${renderPendingMediaBannerHTML(pendingVidReq)}
             </div>
           `;
         })
@@ -2555,12 +2757,40 @@ function renderMemberVideos(member) {
     });
   });
 
+  container.querySelectorAll("[data-migrate-yt]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const videoId = btn.dataset.migrateYt;
+      const vid = videos.find((v) => v.id === videoId);
+      if (!vid) return;
+      const ytInput = window.prompt(
+        `🎬 Migrar "${vid.title}" a YouTube (Oculto) para liberar el Drive del propietario.\n\nPegá opcionalmente el enlace o ID de YouTube Oculto (dejalo vacío para usar el ID oculto automático):`,
+        ""
+      );
+      if (ytInput === null) return;
+      const json = await apiPost("/api/family/migrate-video-youtube", {
+        memberId: member.id,
+        videoId,
+        youtubeUrlOrId: ytInput.trim()
+      });
+      if (!json.ok || !json.data) return;
+      state.familyData = json.data;
+      state.members = json.data.members || [];
+      state.pendingApprovals = json.data.pendingApprovals || [];
+      state.historyLog = json.data.historyLog || [];
+      renderAll();
+      openMemberDrawer(member.id);
+      document.querySelector('.drawer-tab[data-tab="videos"]')?.click();
+      showToast("🎬 Video migrado a YouTube Oculto y archivo de Drive enviado a papelera");
+    });
+  });
+
   container.querySelectorAll("[data-delete-video]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const vid = videos.find((v) => v.id === btn.dataset.deleteVideo);
       if (vid) requestOrExecuteMediaDeletion(member, "video", vid.id, vid.title || "Video");
     });
   });
+  bindInlineApprovalButtons(container);
 }
 
 /* ==========================================================================
@@ -2626,12 +2856,7 @@ function renderFocusView() {
     .map((p) => ({ ...p, member: byId[p.partnerId] }))
     .filter((p) => Boolean(p.member));
   const children = state.members.filter((m) => (m.parentIds || []).includes(active.id));
-  const siblings = state.members.filter(
-    (m) =>
-      m.id !== active.id &&
-      (active.parentIds || []).length > 0 &&
-      (m.parentIds || []).some((pid) => (active.parentIds || []).includes(pid))
-  );
+  const siblings = getMemberSiblings(active);
 
   const miniCardHTML = (m, badgeText = "") => `
     <button type="button" data-focus-target="${escapeHTML(m.id)}"
@@ -2704,7 +2929,7 @@ function renderFocusView() {
         ? `<div>
              <div class="text-[11px] font-bold uppercase tracking-wider text-stone-500 mb-1.5 px-1">↔️ Hermanos / as</div>
              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-               ${siblings.map((s) => miniCardHTML(s, s.role)).join("")}
+               ${siblings.map(({ member: s, isHalf }) => miniCardHTML(s, isHalf ? "Medio hermano/a" : s.role)).join("")}
              </div>
            </div>`
         : ""
@@ -2907,6 +3132,92 @@ function setupMultiTreeUI() {
 /* ==========================================================================
    MENÚ HAMBURGUESA LATERAL (☰), BARRA COMPACTA, BUSCADOR Y LOGIN
    ========================================================================== */
+function getThemeStorageKey(userEmail = state.currentUserEmail) {
+  const clean = String(userEmail || "anon").trim().toLowerCase() || "anon";
+  return `arbol_theme_v1:${clean}`;
+}
+
+function applyCanvasTheme(themeObj) {
+  const mode = ["light", "dark", "custom"].includes(themeObj?.mode) ? themeObj.mode : "light";
+  const customColor = /^#[0-9a-fA-F]{6}$/.test(String(themeObj?.customColor || ""))
+    ? String(themeObj.customColor).toLowerCase()
+    : "#f4efe6";
+  state.canvasTheme = { mode, customColor };
+
+  document.body.setAttribute("data-canvas-theme", mode);
+  if (mode === "custom") {
+    const r = parseInt(customColor.slice(1, 3), 16);
+    const g = parseInt(customColor.slice(3, 5), 16);
+    const b = parseInt(customColor.slice(5, 7), 16);
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const isDarkCustom = lum < 0.52;
+    document.body.style.setProperty("--custom-canvas-bg", customColor);
+    document.body.style.setProperty("--custom-canvas-dot", isDarkCustom ? "rgba(255,255,255,0.22)" : "rgba(37,30,25,0.22)");
+    document.body.style.setProperty("--custom-band-bg", isDarkCustom ? "rgba(25,20,17,0.75)" : "rgba(255,253,249,0.82)");
+    document.body.style.setProperty("--custom-band-border", isDarkCustom ? "rgba(255,255,255,0.25)" : "rgba(37,30,25,0.22)");
+    document.body.style.setProperty("--custom-band-ink", isDarkCustom ? "#f4efe6" : "#251e19");
+  } else {
+    document.body.style.removeProperty("--custom-canvas-bg");
+    document.body.style.removeProperty("--custom-canvas-dot");
+    document.body.style.removeProperty("--custom-band-bg");
+    document.body.style.removeProperty("--custom-band-border");
+    document.body.style.removeProperty("--custom-band-ink");
+  }
+
+  document.querySelectorAll("[data-canvas-theme-btn]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.canvasThemeBtn === mode);
+  });
+  const customWrap = document.getElementById("canvas-custom-color-wrap");
+  const colorInput = document.getElementById("canvas-custom-color-input");
+  if (customWrap) customWrap.classList.toggle("hidden", mode !== "custom");
+  if (colorInput && colorInput.value.toLowerCase() !== customColor) {
+    colorInput.value = customColor;
+  }
+}
+
+function loadCanvasThemeForCurrentUser(serverTheme = null) {
+  let localTheme = null;
+  try {
+    const raw = localStorage.getItem(getThemeStorageKey());
+    if (raw) localTheme = JSON.parse(raw);
+  } catch (_) {}
+  const chosen = serverTheme && serverTheme.mode ? serverTheme : localTheme || { mode: "light", customColor: "#f4efe6" };
+  applyCanvasTheme(chosen);
+  try {
+    localStorage.setItem(getThemeStorageKey(), JSON.stringify(state.canvasTheme));
+  } catch (_) {}
+}
+
+async function saveCanvasTheme(mode, customColor = state.canvasTheme.customColor) {
+  applyCanvasTheme({ mode, customColor });
+  try {
+    localStorage.setItem(getThemeStorageKey(), JSON.stringify(state.canvasTheme));
+  } catch (_) {}
+  if (state.authenticated) {
+    await apiPost("/api/session/theme", state.canvasTheme, { silent: true });
+  }
+}
+
+function setupCanvasThemeUI() {
+  document.querySelectorAll("[data-canvas-theme-btn]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextMode = btn.dataset.canvasThemeBtn || "light";
+      saveCanvasTheme(nextMode, state.canvasTheme.customColor);
+      const label = nextMode === "dark" ? "Oscuro" : nextMode === "custom" ? "Personalizado" : "Claro";
+      showToast(`🎨 Tema del lienzo: ${label} (solo para tu usuario)`);
+    });
+  });
+
+  const colorInput = document.getElementById("canvas-custom-color-input");
+  colorInput?.addEventListener("input", (e) => {
+    applyCanvasTheme({ mode: "custom", customColor: e.target.value });
+  });
+  colorInput?.addEventListener("change", (e) => {
+    saveCanvasTheme("custom", e.target.value);
+    showToast("🎨 Color personalizado del lienzo guardado");
+  });
+}
+
 function openSidebarMenu() {
   document.getElementById("sidebar-menu")?.classList.remove("hidden");
   document.getElementById("sidebar-backdrop")?.classList.remove("hidden");
@@ -2949,6 +3260,7 @@ async function initSessionAndLoadTree() {
       state.currentUserEmail = json.userEmail;
       state.currentDisplayName = json.displayName || "";
       state.currentAccessRole = json.role || null;
+      loadCanvasThemeForCurrentUser(json.theme || null);
       document.getElementById("auth-modal")?.classList.add("hidden");
       btnLogout?.classList.remove("hidden");
       await fetchFamilyTree();
@@ -2958,6 +3270,7 @@ async function initSessionAndLoadTree() {
       state.currentUserEmail = "";
       state.currentDisplayName = "";
       state.currentAccessRole = null;
+      applyCanvasTheme({ mode: "light", customColor: "#f4efe6" });
       btnLogout?.classList.add("hidden");
       renderAuthSelectOptions();
       document.getElementById("auth-modal")?.classList.remove("hidden");
@@ -2983,6 +3296,7 @@ async function switchDemoAccount(email) {
     state.currentUserEmail = json.userEmail;
     state.currentDisplayName = "";
     state.currentAccessRole = json.role || null;
+    loadCanvasThemeForCurrentUser(json.theme || null);
     document.getElementById("btn-logout-session")?.classList.remove("hidden");
     await fetchFamilyTree();
     await fetchTreesList();
@@ -3010,6 +3324,7 @@ async function checkUrlInviteCode() {
       state.currentUserEmail = json.sessionId;
       state.currentDisplayName = json.displayName;
       state.currentAccessRole = json.role;
+      loadCanvasThemeForCurrentUser(json.theme || null);
       document.getElementById("auth-modal")?.classList.add("hidden");
       document.getElementById("btn-logout-session")?.classList.remove("hidden");
       showToast(`🔑 Ingresaste con código ${codeParam} (${json.role})`);
@@ -3074,6 +3389,7 @@ function setupAuthEvents() {
         state.currentUserEmail = json.sessionId;
         state.currentDisplayName = json.displayName || name;
         state.currentAccessRole = json.role;
+        loadCanvasThemeForCurrentUser(json.theme || null);
         btnLogout?.classList.remove("hidden");
         modal.classList.add("hidden");
         await fetchFamilyTree();
@@ -3122,6 +3438,7 @@ function setupAuthEvents() {
     state.pendingApprovals = [];
     state.historyLog = [];
     state.readerComments = [];
+    applyCanvasTheme({ mode: "light", customColor: "#f4efe6" });
     btnLogout.classList.add("hidden");
     renderAll();
     renderAuthSelectOptions();
@@ -3158,9 +3475,9 @@ function setupSidebarAndToolbarEvents() {
   document.getElementById("sidebar-backdrop")?.addEventListener("click", closeSidebarMenu);
 
   // Filtros de Ramas dentro del Menú Hamburguesa
-  document.querySelectorAll(".sidebar-filter-btn").forEach((btn) => {
+  document.querySelectorAll(".sidebar-filter-btn[data-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".sidebar-filter-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".sidebar-filter-btn[data-filter]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       state.activeFilter = btn.dataset.filter;
       renderNodes();
@@ -3262,7 +3579,24 @@ function setupSidebarAndToolbarEvents() {
     state.historyLog = json.data.historyLog || state.historyLog;
     renderAll();
     fitTreeToScreen(true);
-    showToast(`✨ ${state.members.length} familiares alineados sin borrar datos`);
+    showToast(
+      json.scope === "personal"
+        ? `✨ ${state.members.length} familiares ordenados en tu vista personal`
+        : `✨ ${state.members.length} familiares alineados sin borrar datos`
+    );
+  });
+
+  // Punto 24: Permitir al Co-editor volver al orden global del Propietario
+  document.getElementById("btn-reset-personal-layout")?.addEventListener("click", async () => {
+    closeSidebarMenu();
+    if (!canCurrentUserEdit()) return;
+    const json = await apiPost("/api/family/positions", { resetPersonalLayout: true });
+    if (!json.ok || !json.data) return;
+    state.familyData = json.data;
+    state.members = json.data.members || state.members;
+    renderAll();
+    fitTreeToScreen(true);
+    showToast("↺ Vista restablecida al orden global del Propietario");
   });
 }
 
@@ -3431,13 +3765,13 @@ function renderPermissionsModalContent() {
       .map(
         (ce) => `
         <div class="perm-item">
-          <div class="perm-email-cell" title="${ce}">✍️ <strong>${ce}</strong></div>
+          <div class="perm-email-cell" title="${escapeHTML(ce)}">✍️ <strong>${escapeHTML(ce)}</strong></div>
           <div class="perm-actions-cell">
             ${
               isOwner
-                ? `<button class="perm-icon-btn" title="Editar correo" data-edit-coeditor="${ce}">✏️</button>
-                   <button class="perm-icon-btn" title="Pasar a Lector" data-demote-coeditor="${ce}">⬇️</button>
-                   <button class="perm-icon-btn danger" title="Eliminar co-editor" data-remove-coeditor="${ce}">🗑️</button>`
+                ? `<button class="perm-icon-btn" title="Editar correo" data-edit-coeditor="${escapeHTML(ce)}">✏️</button>
+                   <button class="perm-icon-btn" title="Pasar a Lector" data-demote-coeditor="${escapeHTML(ce)}">⬇️</button>
+                   <button class="perm-icon-btn danger" title="Eliminar co-editor" data-remove-coeditor="${escapeHTML(ce)}">🗑️</button>`
                 : `<span style="font-size:11px;color:var(--ink-muted);">Co-editor</span>`
             }
           </div>
@@ -3461,17 +3795,17 @@ function renderPermissionsModalContent() {
       .map(
         (vw) => `
         <div class="perm-item">
-          <div class="perm-email-cell" title="${vw}">👁️ ${vw}</div>
+          <div class="perm-email-cell" title="${escapeHTML(vw)}">👁️ ${escapeHTML(vw)}</div>
           <div class="perm-actions-cell">
             ${
               isOwner
-                ? `<button class="perm-icon-btn" title="Promover a Co-editor" data-promote-viewer="${vw}">⬆️</button>`
+                ? `<button class="perm-icon-btn" title="Promover a Co-editor" data-promote-viewer="${escapeHTML(vw)}">⬆️</button>`
                 : ""
             }
             ${
               canEditViewers
-                ? `<button class="perm-icon-btn" title="Editar correo" data-edit-viewer="${vw}">✏️</button>
-                   <button class="perm-icon-btn danger" title="Eliminar lector" data-remove-viewer="${vw}">🗑️</button>`
+                ? `<button class="perm-icon-btn" title="Editar correo" data-edit-viewer="${escapeHTML(vw)}">✏️</button>
+                   <button class="perm-icon-btn danger" title="Eliminar lector" data-remove-viewer="${escapeHTML(vw)}">🗑️</button>`
                 : `<span style="font-size:11px;color:var(--ink-muted);">Lector</span>`
             }
           </div>
@@ -3731,6 +4065,90 @@ async function sendDeleteMemberRequest(member, reason) {
   }
 }
 
+function buildApprovalPreviewHTML(req) {
+  const member = state.members.find((m) => m.id === req.targetMemberId);
+  const refBadge = req.refCode ? `<span class="media-ref-code">${escapeHTML(req.refCode)}</span>` : "";
+
+  if (req.type === "cloud_ocr" && member) {
+    const ltr = (member.letters || []).find((l) => l.id === req.targetLetterId);
+    const imgUrl = ltr?.scanImageUrl || ltr?.enhancedScanUrl;
+    const refTag = ltr?.refCode ? `<span class="media-ref-code">${escapeHTML(ltr.refCode)}</span>` : "";
+    if (imgUrl || ltr) {
+      return `
+        <div class="approval-preview-box">
+          <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-stone-600">
+            <span>📄 Vista previa de carta</span>${refTag}
+          </div>
+          ${imgUrl ? `<img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(req.targetLetterTitle || "Carta")}" class="approval-preview-img" />` : ""}
+        </div>
+      `;
+    }
+  }
+
+  if (req.type === "approve_drive_video" || (req.type === "delete_media" && req.mediaType === "video")) {
+    const vid = member ? (member.videos || []).find((v) => v.id === req.mediaId) : null;
+    const vidUrl = req.previewUrl || vid?.videoUrl;
+    return `
+      <div class="approval-preview-box">
+        <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-stone-600">
+          <span>🎬 Vista previa de video</span>${refBadge}
+        </div>
+        ${
+          vidUrl
+            ? `<video src="${escapeHTML(vidUrl)}" controls preload="metadata" style="width:100%;max-height:170px;border-radius:6px;background:#000;"></video>`
+            : `<div class="text-xs text-stone-600">${escapeHTML(vid?.description || req.mediaTitle || "Video")}</div>`
+        }
+      </div>
+    `;
+  }
+
+  if (req.type === "delete_media" && req.mediaType === "photo") {
+    const ph = member ? (member.photos || []).find((p) => p.id === req.mediaId) : null;
+    const imgUrl = req.previewUrl || ph?.imageUrl;
+    return `
+      <div class="approval-preview-box">
+        <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-stone-600">
+          <span>📷 Vista previa de fotografía</span>${refBadge}
+        </div>
+        ${
+          imgUrl
+            ? `<img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(req.mediaTitle || "Foto")}" class="approval-preview-img" data-preview-lightbox-member="${escapeHTML(req.targetMemberId)}" data-preview-lightbox-photo="${escapeHTML(req.mediaId)}" />`
+            : `<div class="text-xs text-stone-600">${escapeHTML(ph?.caption || req.mediaTitle || "Fotografía")}</div>`
+        }
+      </div>
+    `;
+  }
+
+  if (req.type === "delete_media" && req.mediaType === "letter") {
+    const ltr = member ? (member.letters || []).find((l) => l.id === req.mediaId) : null;
+    const imgUrl = req.previewUrl && /\.(jpg|jpeg|png|webp|gif)$/i.test(req.previewUrl) ? req.previewUrl : ltr?.scanImageUrl;
+    const excerpt = (ltr?.paragraphs || []).slice(0, 2).join(" ");
+    return `
+      <div class="approval-preview-box">
+        <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-stone-600">
+          <span>✉️ Vista previa de carta</span>${refBadge}
+        </div>
+        ${imgUrl ? `<img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(req.mediaTitle || "Carta")}" class="approval-preview-img" />` : ""}
+        ${excerpt ? `<div class="text-xs text-stone-700 italic line-clamp-2">“${escapeHTML(excerpt)}”</div>` : ""}
+      </div>
+    `;
+  }
+
+  if (req.type === "delete_media" && (req.mediaType === "bio_audio" || req.mediaType === "letter_audio")) {
+    const audUrl = req.previewUrl || (req.mediaType === "bio_audio" ? member?.bioAudioUrl : member?.letters?.find((l) => l.id === req.mediaId)?.customAudioUrl);
+    return `
+      <div class="approval-preview-box">
+        <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-stone-600">
+          <span>🎙️ Vista previa de audio</span>${refBadge}
+        </div>
+        ${audUrl ? `<audio src="${escapeHTML(audUrl)}" controls preload="none" class="w-full h-9"></audio>` : ""}
+      </div>
+    `;
+  }
+
+  return refBadge ? `<div>${refBadge}</div>` : "";
+}
+
 function renderApprovalsModalContent() {
   const container = document.getElementById("approvals-list-container");
   const pending = state.pendingApprovals || [];
@@ -3741,7 +4159,7 @@ function renderApprovalsModalContent() {
       <div class="bio-story-card" style="text-align:center;margin-bottom:0;">
         ✅ <strong>No hay decisiones pendientes de validación.</strong><br/>
         <span style="font-size:12px;color:var(--ink-secondary);">
-          Si cambias al rol de un <strong>Co-editor</strong> e intentas eliminar un pariente, verás aparecer aquí la solicitud esperando aprobación del Propietario.
+          Si cambias al rol de un <strong>Co-editor</strong> e intentas eliminar un pariente o medio, o subir un video solo a Drive, verás aparecer aquí la solicitud esperando aprobación del Propietario.
         </span>
       </div>
     `;
@@ -3752,20 +4170,28 @@ function renderApprovalsModalContent() {
     .map((req) => {
       const isCloudOcr = req.type === "cloud_ocr";
       const isDeleteMedia = req.type === "delete_media";
+      const isDriveVideo = req.type === "approve_drive_video";
       const badgeHTML = isCloudOcr
         ? `<span class="role-badge" style="background:#e8f1fb;color:#1d4e89;">☁️ OCR IA Manuscrito (Nube)</span>`
+        : isDriveVideo
+        ? `<span class="role-badge" style="background:#fef3c7;color:#92400e;">🎬 Video Solo Drive (Aprobación)</span>`
         : isDeleteMedia
         ? `<span class="role-badge" style="background:#fff3e0;color:#9a3412;">🗑️ Baja de Archivo (Papelera)</span>`
         : `<span class="role-badge" style="background:#fdeceb;color:#8f2620;">🗑️ Baja de Pariente</span>`;
       const summaryHTML = isCloudOcr
         ? `<strong>${escapeHTML(req.requestedBy)}</strong> solicita procesar con <strong>Google Gemini</strong> la carta <strong>${escapeHTML(req.targetLetterTitle || "Carta")}</strong> de <strong>${escapeHTML(req.targetMemberName)}</strong>.`
+        : isDriveVideo
+        ? `<strong>${escapeHTML(req.requestedBy)}</strong> subió el video <strong>${escapeHTML(req.mediaTitle || "Video")}</strong> solo al Drive de <strong>${escapeHTML(req.targetMemberName)}</strong>. Si se rechaza irá a la Papelera.`
         : isDeleteMedia
         ? `<strong>${escapeHTML(req.requestedBy)}</strong> solicita enviar a la Papelera (${escapeHTML(req.mediaTypeLabel || "archivo")}) <strong>${escapeHTML(req.mediaTitle || "Contenido")}</strong> de <strong>${escapeHTML(req.targetMemberName)}</strong>.`
         : `<strong>${escapeHTML(req.requestedBy)}</strong> solicita eliminar a <strong>${escapeHTML(req.targetMemberName)}</strong> (${escapeHTML(req.targetMemberRole)}).`;
       const reqType = req.type || "delete_member";
       const approveBtnHTML = isCloudOcr
         ? `<button class="btn-primary" data-approve-req="${escapeHTML(req.id)}" data-req-type="cloud_ocr">✅ Autorizar y Procesar</button>`
+        : isDriveVideo
+        ? `<button class="btn-primary" data-approve-req="${escapeHTML(req.id)}" data-req-type="approve_drive_video">✅ Aprobar en Drive</button>`
         : `<button class="btn-primary" style="background:#8f2620;border-color:#8f2620;" data-approve-req="${escapeHTML(req.id)}" data-req-type="${escapeHTML(reqType)}">✅ Aprobar Baja</button>`;
+      const rejectLabel = isDriveVideo ? "❌ Rechazar (Papelera)" : "❌ Rechazar";
 
       return `
       <div class="perm-item" style="flex-direction:column;align-items:stretch;gap:8px;padding:12px;">
@@ -3774,13 +4200,14 @@ function renderApprovalsModalContent() {
           <span style="font-size:11px;color:var(--ink-muted);">${escapeHTML(req.createdAt)}</span>
         </div>
         <div style="font-size:13px;">${summaryHTML}</div>
+        ${buildApprovalPreviewHTML(req)}
         <div style="font-size:12px;color:var(--ink-secondary);background:#fff;padding:6px 10px;border-radius:6px;border:1px solid var(--border-soft);">
           💬 <strong>Motivo:</strong> ${escapeHTML(req.reason || "Sin motivo especificado")}
         </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;flex-wrap:wrap;">
           ${
             isOwner
-              ? `<button class="btn-ghost" data-reject-req="${escapeHTML(req.id)}" data-req-type="${escapeHTML(reqType)}">❌ Rechazar</button>
+              ? `<button class="btn-ghost" data-reject-req="${escapeHTML(req.id)}" data-req-type="${escapeHTML(reqType)}">${rejectLabel}</button>
                  ${approveBtnHTML}`
               : `<span style="font-size:11.5px;color:var(--accent-warm);font-weight:600;">⏳ Esperando al Propietario</span>`
           }
@@ -3789,6 +4216,12 @@ function renderApprovalsModalContent() {
     `;
     })
     .join("");
+
+  container.querySelectorAll("[data-preview-lightbox-photo]").forEach((imgEl) => {
+    imgEl.addEventListener("click", () => {
+      openPhotoLightbox(imgEl.dataset.previewLightboxMember, imgEl.dataset.previewLightboxPhoto, false);
+    });
+  });
 
   container.querySelectorAll("[data-approve-req]").forEach((btn) => {
     btn.addEventListener("click", () => resolveApprovalRequest(btn.dataset.approveReq, "approve", btn.dataset.reqType, btn));
@@ -3812,12 +4245,17 @@ async function resolveApprovalRequest(requestId, decision, reqType = "delete_mem
   const json = await apiPost("/api/family/resolve-approval", { requestId, decision });
   if (triggerBtn) triggerBtn.disabled = false;
   if (!json.ok || !json.data) return;
+  const prevSelected = state.selectedMemberId;
   state.familyData = json.data;
   state.members = json.data.members || [];
   state.pendingApprovals = json.data.pendingApprovals || [];
   state.historyLog = json.data.historyLog || [];
 
-  closeMemberDrawer();
+  if (reqType === "delete_member" || !state.members.some((m) => m.id === prevSelected)) {
+    closeMemberDrawer();
+  } else if (prevSelected) {
+    openMemberDrawer(prevSelected);
+  }
   renderAll();
   renderApprovalsModalContent();
   if (reqType === "cloud_ocr") {
@@ -3825,6 +4263,12 @@ async function resolveApprovalRequest(requestId, decision, reqType = "delete_mem
       decision === "approve"
         ? "✅ Carta transcrita con Google Gemini (borrador listo en la ficha)"
         : "❌ Solicitud de OCR nube rechazada (0 consumo)"
+    );
+  } else if (reqType === "approve_drive_video") {
+    showToast(
+      decision === "approve"
+        ? "✅ Video aprobado y conservado en Drive"
+        : "🗑️ Video rechazado y enviado a la Papelera (_papelera/)"
     );
   } else if (reqType === "delete_media") {
     showToast(
@@ -4473,6 +4917,7 @@ function setupUploadModal() {
       const idx = state.members.findIndex((m) => m.id === memberId);
       if (idx !== -1) state.members[idx] = json.member;
     }
+    if (Array.isArray(json.pendingApprovals)) state.pendingApprovals = json.pendingApprovals;
     if (json.historyLog) state.historyLog = json.historyLog;
 
     stopAudioRecordingIfActive();
@@ -4495,11 +4940,15 @@ function setupUploadModal() {
     document.querySelector(`.drawer-tab[data-tab="${targetTab}"]`)?.click();
 
     if (mediaType === "video") {
-      showToast(
-        youtubeUpload
-          ? "🎬 Video subido a Drive y precargado en YouTube (Oculto)"
-          : "☁️ Video guardado en el Google Drive del propietario"
-      );
+      if (json.status === "pending_approval") {
+        showToast("⏳ Video subido a Drive: quedó pendiente de aprobación del Propietario");
+      } else {
+        showToast(
+          youtubeUpload
+            ? "🎬 Video subido a Drive y precargado en YouTube (Oculto)"
+            : "☁️ Video guardado en el Google Drive del propietario"
+        );
+      }
     } else if (mediaType === "audio") {
       showToast("🎙️ Audio guardado en Google Drive correctamente");
     } else {
@@ -4776,8 +5225,19 @@ function openSubmitCommentModal(presetMemberId = "", opts = {}) {
       .join("");
 
   const authorInput = document.getElementById("comment-author-input");
-  if (authorInput && !authorInput.value) {
+  if (authorInput) {
     authorInput.value = state.currentDisplayName || state.currentUserEmail || "";
+  }
+  const verifiedBox = document.getElementById("comment-verified-identity");
+  if (verifiedBox) {
+    const email = state.currentUserEmail || "";
+    const roleLbl = getUserRoleLabel(email);
+    if (email.startsWith("codigo:")) {
+      const codeVal = email.split("codigo:", 1)[1].trim().toUpperCase();
+      verifiedBox.textContent = `🔐 Identidad registrada automáticamente: Código PIN ${codeVal} (${roleLbl})`;
+    } else {
+      verifiedBox.textContent = `🔐 Identidad registrada automáticamente: Cuenta Google ${email || "—"} (${roleLbl})`;
+    }
   }
   const catSelect = document.getElementById("comment-category-select");
   if (catSelect && opts.category) catSelect.value = opts.category;
@@ -4864,6 +5324,9 @@ function renderCommentsInbox() {
           <span class="text-[11px] text-stone-500">${escapeHTML(c.createdAt)}</span>
         </div>
         <div class="text-xs font-bold text-stone-800">De: ${escapeHTML(c.authorName)}</div>
+        <div class="text-[11px] text-stone-600 bg-stone-100 px-2 py-1 rounded border border-stone-200">
+          🔐 ${escapeHTML(c.sessionLabel || c.authorEmail || "")}${c.authorRole ? ` · <strong>${escapeHTML(c.authorRole)}</strong>` : ""}
+        </div>
         <div class="text-xs text-stone-700 bg-white p-2 rounded border border-stone-200">${escapeHTML(c.message)}</div>
         <div class="flex justify-between items-center flex-wrap gap-2 mt-1">
           <div>${navBtn}</div>
@@ -4987,7 +5450,11 @@ function setupDatePickers() {
     } else if (deathText && deathText.value === "Presente") {
       deathText.value = "";
     }
+    refreshDerivedRoleInputPreview();
   });
+  deathText?.addEventListener("input", refreshDerivedRoleInputPreview);
+  deathText?.addEventListener("change", refreshDerivedRoleInputPreview);
+  deathDate?.addEventListener("change", refreshDerivedRoleInputPreview);
 }
 
 /* ==========================================================================
@@ -5121,16 +5588,20 @@ function setupMemberModal() {
   document.getElementById("btn-add-parent-to-member")?.addEventListener("click", () => {
     const child = state.members.find((m) => m.id === state.selectedMemberId);
     if (!child) return;
+    if ((child.parentIds || []).length >= 2) {
+      openMemberModal({ mode: "edit", member: child, focusParents: true });
+      showToast("✏️ Ya tiene 2 padres cargados: editá los padres actuales.");
+      return;
+    }
     const upperGen = Number(child.generation ?? 1) - 1;
-    const suggestedRole =
-      upperGen === 0 ? "Bisabuelo/a" : upperGen <= -1 ? "Tatarabuelo/a" : upperGen === 1 ? "Abuelo/a" : "Padre / Madre";
-
+    const existingParent = (child.parentIds || [])[0];
     openMemberModal({
       mode: "create",
       presetChild1: child.id,
       presetGen: upperGen,
       presetBranch: child.branch || "paterna",
-      presetRole: suggestedRole
+      presetRole: "Padre / Madre",
+      presetSpouse: existingParent || ""
     });
   });
 
@@ -5138,9 +5609,6 @@ function setupMemberModal() {
     const parent = state.members.find((m) => m.id === state.selectedMemberId);
     if (!parent) return;
     const lowerGen = Number(parent.generation ?? 2) + 1;
-    const suggestedRole =
-      lowerGen === 4 ? "Hijo/a o Sobrino/a" : lowerGen === 5 ? "Nieto/a" : lowerGen >= 6 ? "Bisnieto/a" : "Hijo/a";
-
     const parentParts = getMemberPartnerships(parent);
     const defaultCoParent =
       parent.spouseId ||
@@ -5154,7 +5622,7 @@ function setupMemberModal() {
       presetParent2: defaultCoParent,
       presetGen: lowerGen,
       presetBranch: parent.branch || "paterna",
-      presetRole: suggestedRole
+      presetRole: "Hijo/a"
     });
   });
 
@@ -5175,11 +5643,31 @@ function setupMemberModal() {
     });
   });
 
+  document.getElementById("btn-add-sibling-to-member")?.addEventListener("click", () => {
+    const sib = state.members.find((m) => m.id === state.selectedMemberId);
+    if (!sib) return;
+    const pIds = sib.parentIds || [];
+    openMemberModal({
+      mode: "create",
+      presetSibling: sib.id,
+      presetParent1: pIds[0] || "",
+      presetParent2: pIds[1] || "",
+      presetGen: Number(sib.generation ?? 2),
+      presetBranch: sib.branch || "paterna",
+      presetRole: "Hermano/a"
+    });
+  });
+
   document.getElementById("btn-add-partnership-row")?.addEventListener("click", () => {
     const currentId = document.getElementById("member-id-input")?.value || "";
     const container = document.getElementById("member-partnerships-list");
     const nextOrder = (container?.querySelectorAll(".partnership-row").length || 0) + 1;
     appendPartnershipRow({ partnerId: "", order: nextOrder, status: "current" }, currentId, true);
+  });
+
+  document.getElementById("btn-add-sibling-row")?.addEventListener("click", () => {
+    const currentId = document.getElementById("member-id-input")?.value || "";
+    appendSiblingRow("", currentId);
   });
 
   document.getElementById("btn-close-member-modal")?.addEventListener("click", () => modal.classList.add("hidden"));
@@ -5189,47 +5677,69 @@ function setupMemberModal() {
     e.preventDefault();
     if (!canCurrentUserEdit()) return;
 
+    const p1El = document.getElementById("member-parent1-select");
+    const p2El = document.getElementById("member-parent2-select");
+    const c1El = document.getElementById("member-child1-select");
+    const c2El = document.getElementById("member-child2-select");
+    const p1 = p1El.value;
+    const p2 = p2El.value;
+    const parentIds = [p1, p2].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+
+    const c1 = c1El.value;
+    const c2 = c2El.value;
+    const childrenIds = [c1, c2].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+    const siblingIds = collectSiblingsFromModal(document.getElementById("member-id-input").value.trim());
+
     const birthInput = document.getElementById("member-birth-input");
     const birthDateInput = document.getElementById("member-birth-date");
     const birthYear = birthInput.value.trim();
     const visibleBirthEl = birthDateInput && !birthDateInput.classList.contains("hidden") ? birthDateInput : birthInput;
+
+    const existingId = document.getElementById("member-id-input").value.trim();
+    const isEdit = Boolean(existingId);
+    const existingMember = isEdit ? state.members.find((m) => m.id === existingId) : null;
+    const partnerships = collectPartnershipsFromModal(existingMember);
+    const partnerIdSet = new Set(partnerships.map((p) => p.partnerId));
+    const hasDuplicateParent = Boolean(p1 && p2 && p1 === p2);
+    const hasConflict =
+      parentIds.some((id) => childrenIds.includes(id) || partnerIdSet.has(id) || siblingIds.includes(id)) ||
+      childrenIds.some((id) => partnerIdSet.has(id) || siblingIds.includes(id)) ||
+      siblingIds.some((id) => partnerIdSet.has(id));
 
     const valid = validateFormVisibly(form, [
       {
         el: visibleBirthEl,
         ok: !isFutureBirthDate(birthYear),
         msg: "La fecha de nacimiento no puede ser posterior a la fecha actual."
+      },
+      {
+        el: p2El,
+        ok: !hasDuplicateParent,
+        msg: "Padre/Madre 1 y Padre/Madre 2 no pueden ser la misma persona."
+      },
+      {
+        el: p1El,
+        ok: !hasConflict,
+        msg: "Hay un vínculo contradictorio entre padres, hijos, parejas y hermanos."
       }
     ]);
     if (!valid) return;
 
-    const existingId = document.getElementById("member-id-input").value.trim();
-    const isEdit = Boolean(existingId);
-    const existingMember = isEdit ? state.members.find((m) => m.id === existingId) : null;
-
     const name = document.getElementById("member-name-input").value.trim();
     const nickname = document.getElementById("member-nickname-input").value.trim() || name.split(" ")[0];
-    const role = document.getElementById("member-role-input").value.trim();
+    const deathYear = document.getElementById("member-death-input").value.trim() || "Presente";
+    const rawRole = document.getElementById("member-role-input").value.trim();
+    const role = buildDerivedRoleLabel(rawRole, partnerships, deathYear);
     const generation = parseInt(document.getElementById("member-gen-select").value, 10);
     const branch = document.getElementById("member-branch-select").value;
     const voiceRaw = document.getElementById("member-voice-select").value;
     const [espeakVoice, espeakSpeedStr, espeakPitchStr] = voiceRaw.split("|");
 
-    const p1 = document.getElementById("member-parent1-select").value;
-    const p2 = document.getElementById("member-parent2-select").value;
-    const parentIds = [p1, p2].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
-
-    const c1 = document.getElementById("member-child1-select").value;
-    const c2 = document.getElementById("member-child2-select").value;
-    const childrenIds = [c1, c2].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
-
-    const partnerships = collectPartnershipsFromModal(existingMember);
     const currentPartnership = partnerships.find((p) => p.status === "current");
     const spouseId = currentPartnership ? currentPartnership.partnerId : null;
     const primaryPartnerId = spouseId || partnerships[0]?.partnerId || null;
 
     const avatarColor = document.getElementById("member-color-select").value;
-    const deathYear = document.getElementById("member-death-input").value.trim() || "Presente";
     const birthPlace = document.getElementById("member-place-input").value.trim() || "Argentina";
     const occupation = document.getElementById("member-job-input").value.trim() || "Integrante de la familia";
     const bio = document.getElementById("member-bio-input").value.trim();
@@ -5266,6 +5776,12 @@ function setupMemberModal() {
           x = pObjs[0].x + 30;
           y = pObjs[0].y + 270;
         }
+      } else if (siblingIds.length > 0) {
+        const sibObj = state.members.find((m) => m.id === siblingIds[0]);
+        if (sibObj) {
+          x = sibObj.x + 295;
+          y = sibObj.y;
+        }
       }
 
       while (state.members.some((m) => Math.abs(m.x - x) < 190 && Math.abs(m.y - y) < 85)) {
@@ -5291,6 +5807,7 @@ function setupMemberModal() {
       spouseId,
       partnerships,
       parentIds,
+      siblingIds,
       avatarColor,
       avatarInitials,
       avatarUrl: existingMember?.avatarUrl || null,
@@ -5323,8 +5840,10 @@ function setupMemberModal() {
     if (json.members) state.members = json.members;
     if (json.historyLog) state.historyLog = json.historyLog;
 
-    ensurePositiveCanvasCoordinates();
-    await saveNodePositions();
+    const shifted = ensurePositiveCanvasCoordinates();
+    if (shifted && isCurrentUserOwner()) {
+      await saveNodePositions();
+    }
 
     modal.classList.add("hidden");
     form.reset();
@@ -5332,6 +5851,17 @@ function setupMemberModal() {
     flyToMember(memberPayload.id);
     showToast(isEdit ? `✨ Datos de ${name} actualizados` : `🌳 ${name} agregado/a`);
   });
+}
+
+function refreshDerivedRoleInputPreview() {
+  const roleInput = document.getElementById("member-role-input");
+  if (!roleInput) return;
+  const deathVal = document.getElementById("member-death-input")?.value.trim() || "Presente";
+  const parts = collectPartnershipsFromModal(null);
+  const updated = buildDerivedRoleLabel(roleInput.value, parts, deathVal);
+  if (updated && updated !== roleInput.value) {
+    roleInput.value = updated;
+  }
 }
 
 function enforceSingleCurrentPartnershipRow(activeRow, notify = false) {
@@ -5349,6 +5879,7 @@ function enforceSingleCurrentPartnershipRow(activeRow, notify = false) {
   if (demoted && notify) {
     showToast("♡ La nupcia anterior pasó automáticamente a Ex-pareja");
   }
+  refreshDerivedRoleInputPreview();
 }
 
 function appendPartnershipRow(part = {}, excludeMemberId = "", notifyOnDemote = false) {
@@ -5390,6 +5921,8 @@ function appendPartnershipRow(part = {}, excludeMemberId = "", notifyOnDemote = 
   row.querySelector(".part-status-select")?.addEventListener("change", (e) => {
     if (e.target.value === "current") {
       enforceSingleCurrentPartnershipRow(row, true);
+    } else {
+      refreshDerivedRoleInputPreview();
     }
   });
 
@@ -5401,6 +5934,57 @@ function appendPartnershipRow(part = {}, excludeMemberId = "", notifyOnDemote = 
   if (statusVal === "current") {
     enforceSingleCurrentPartnershipRow(row, notifyOnDemote);
   }
+}
+
+function appendSiblingRow(siblingId = "", excludeMemberId = "") {
+  const container = document.getElementById("member-siblings-list");
+  if (!container) return;
+  const row = document.createElement("div");
+  row.className = "partnership-row";
+  const options =
+    `<option value="">— Seleccionar hermano/a —</option>` +
+    state.members
+      .filter((m) => !excludeMemberId || m.id !== excludeMemberId)
+      .map(
+        (m) =>
+          `<option value="${escapeHTML(m.id)}" ${m.id === siblingId ? "selected" : ""}>${escapeHTML(m.name)} (${escapeHTML(m.role)})</option>`
+      )
+      .join("");
+  row.innerHTML = `
+    <select class="sib-member-select" style="grid-column:span 3;" title="Hermano/a directo">${options}</select>
+    <button type="button" class="partnership-remove-btn" title="Quitar hermano">✕</button>
+  `;
+  row.querySelector(".partnership-remove-btn")?.addEventListener("click", () => row.remove());
+  container.appendChild(row);
+}
+
+function collectSiblingsFromModal(excludeId = "") {
+  const container = document.getElementById("member-siblings-list");
+  if (!container) return [];
+  const res = [];
+  const seen = new Set();
+  container.querySelectorAll(".sib-member-select").forEach((sel) => {
+    const val = sel.value;
+    if (!val || val === excludeId || seen.has(val)) return;
+    seen.add(val);
+    res.push(val);
+  });
+  return res;
+}
+
+function populateGenerationSelectOptions(targetGen = 3) {
+  const sel = document.getElementById("member-gen-select");
+  if (!sel) return;
+  const gens = state.members.map((m) => Number(m.generation ?? 1)).filter((n) => Number.isFinite(n));
+  const targetNum = Number.isFinite(Number(targetGen)) ? Number(targetGen) : 3;
+  const minG = Math.min(-1, targetNum - 1, ...(gens.length ? [Math.min(...gens) - 1] : []));
+  const maxG = Math.max(6, targetNum + 1, ...(gens.length ? [Math.max(...gens) + 1] : []));
+  let html = "";
+  for (let g = minG; g <= maxG; g++) {
+    html += `<option value="${g}" ${g === targetNum ? "selected" : ""}>${escapeHTML(getGenerationLabel(g))}</option>`;
+  }
+  sel.innerHTML = html;
+  sel.value = String(targetNum);
 }
 
 function collectPartnershipsFromModal(existingMember = null) {
@@ -5443,17 +6027,31 @@ function openMemberModal(opts = {}) {
       .map((m) => `<option value="${escapeHTML(m.id)}">${escapeHTML(m.name)} (${escapeHTML(m.role)})</option>`)
       .join("");
 
+  const childOptionsHTML =
+    `<option value="">— Ninguno —</option>` +
+    state.members
+      .filter((m) => !member || m.id !== member.id)
+      .map((m) => {
+        const pids = m.parentIds || [];
+        const isFull = pids.length >= 2 && (!member || !pids.includes(member.id));
+        const suffix = isFull ? " [2 padres completos]" : "";
+        return `<option value="${escapeHTML(m.id)}" ${isFull ? "disabled" : ""}>${escapeHTML(m.name)} (${escapeHTML(m.role)})${suffix}</option>`;
+      })
+      .join("");
+
   const p1Select = document.getElementById("member-parent1-select");
   const p2Select = document.getElementById("member-parent2-select");
   const c1Select = document.getElementById("member-child1-select");
   const c2Select = document.getElementById("member-child2-select");
   const partnershipsListEl = document.getElementById("member-partnerships-list");
+  const siblingsListEl = document.getElementById("member-siblings-list");
 
   p1Select.innerHTML = optionsHTML;
   p2Select.innerHTML = optionsHTML;
-  c1Select.innerHTML = optionsHTML;
-  c2Select.innerHTML = optionsHTML;
+  c1Select.innerHTML = childOptionsHTML;
+  c2Select.innerHTML = childOptionsHTML;
   if (partnershipsListEl) partnershipsListEl.innerHTML = "";
+  if (siblingsListEl) siblingsListEl.innerHTML = "";
 
   // Reiniciar recortador circular de retrato (Punto 5) y selectores de fecha (Punto 1)
   state.avatarCrop = { img: null, zoom: 1, offsetX: 0, offsetY: 0, dragging: false, startX: 0, startY: 0, modified: false };
@@ -5469,7 +6067,7 @@ function openMemberModal(opts = {}) {
     document.getElementById("member-name-input").value = member.name || "";
     document.getElementById("member-nickname-input").value = member.nickname || "";
     document.getElementById("member-role-input").value = member.role || "";
-    document.getElementById("member-gen-select").value = String(member.generation ?? 3);
+    populateGenerationSelectOptions(member.generation ?? 3);
     document.getElementById("member-branch-select").value = member.branch || "paterna";
     document.getElementById("member-color-select").value = member.avatarColor || "#8C5A3C";
     document.getElementById("member-birth-input").value = member.birthYear || "";
@@ -5492,17 +6090,23 @@ function openMemberModal(opts = {}) {
     } else {
       appendPartnershipRow({ partnerId: "", order: 1, status: "current" }, member.id);
     }
+
+    const existingSibs = member.siblingIds || [];
+    if (existingSibs.length > 0) {
+      existingSibs.forEach((sid) => appendSiblingRow(sid, member.id));
+    }
   } else {
     titleEl.textContent = "👤 Agregar Familiar";
     document.getElementById("form-member").reset();
     document.getElementById("member-id-input").value = "";
     document.getElementById("member-death-input").value = "Presente";
-    if (opts.presetGen !== undefined) document.getElementById("member-gen-select").value = String(opts.presetGen);
+    populateGenerationSelectOptions(opts.presetGen !== undefined ? opts.presetGen : 3);
     if (opts.presetBranch) document.getElementById("member-branch-select").value = opts.presetBranch;
     if (opts.presetRole) document.getElementById("member-role-input").value = opts.presetRole;
     if (opts.presetParent1) p1Select.value = opts.presetParent1;
     if (opts.presetParent2) p2Select.value = opts.presetParent2;
     if (opts.presetChild1) c1Select.value = opts.presetChild1;
+    if (opts.presetSibling) appendSiblingRow(opts.presetSibling, "");
     if (opts.presetSpouse) {
       appendPartnershipRow(
         {
@@ -5518,6 +6122,9 @@ function openMemberModal(opts = {}) {
   }
 
   modal.classList.remove("hidden");
+  if (opts.focusParents) {
+    setTimeout(() => p1Select?.focus(), 60);
+  }
 }
 
 function showToast(msg) {

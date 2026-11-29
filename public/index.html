@@ -10,26 +10,7 @@
   <title>🌳 Familia Álvarez – Conti</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%237C4D33'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='38'%3E%F0%9F%8C%B3%3C/text%3E%3C/svg%3E" />
   <link rel="manifest" href="./manifest.json" />
-  <!-- Tailwind CSS para adaptación responsiva multiplataforma Android e iOS -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    if (window.tailwind) {
-      window.tailwind.config = {
-        corePlugins: { preflight: false },
-        theme: {
-          extend: {
-            colors: {
-              parchment: "#F4EFE6",
-              terracotta: "#8C4F30",
-              botanical: "#3C6E57",
-              atlantic: "#3B6978"
-            }
-          }
-        }
-      };
-    }
-  </script>
-  <link rel="stylesheet" href="./styles.css?v=15" />
+  <link rel="stylesheet" href="./styles.css?v=17" />
 </head>
 <body>
   <!-- ========================================================================
@@ -229,6 +210,10 @@
               <span id="sidebar-drag-label">Modo: Mover Mapa</span>
             </button>
           </div>
+          <button id="btn-reset-personal-layout" class="sidebar-link-btn mt-1.5 hidden">
+            <span>↺ Volver al orden del Propietario</span>
+            <span class="sa-arrow">›</span>
+          </button>
         </div>
       </div>
 
@@ -258,6 +243,20 @@
           <button class="sidebar-filter-btn" data-filter="letters">
             <span>✉️ Con Cartas Manuscritas y Voz</span>
           </button>
+        </div>
+      </div>
+
+      <!-- Punto 32: Tema privado del lienzo por usuario -->
+      <div class="sidebar-section">
+        <div class="sidebar-section-label">🎨 Tema del Lienzo (Solo tu vista)</div>
+        <div class="theme-btn-group">
+          <button type="button" class="theme-choice-btn active" data-canvas-theme-btn="light">☀️ Claro</button>
+          <button type="button" class="theme-choice-btn" data-canvas-theme-btn="dark">🌙 Oscuro</button>
+          <button type="button" class="theme-choice-btn" data-canvas-theme-btn="custom">🎨 Color</button>
+        </div>
+        <div id="canvas-custom-color-wrap" class="hidden flex items-center justify-between gap-2 mt-2 bg-stone-50 border border-stone-200 rounded-lg px-2.5 py-1.5">
+          <label for="canvas-custom-color-input" class="text-[11px] font-semibold text-stone-700">Color de fondo del mapa:</label>
+          <input type="color" id="canvas-custom-color-input" value="#f4efe6" class="w-9 h-7 p-0 border border-stone-300 rounded cursor-pointer bg-transparent" />
         </div>
       </div>
 
@@ -421,6 +420,7 @@
       <button id="btn-add-parent-to-member" class="toolbar-chip" title="Añadir Padre/Madre (Nivel superior)">⬆️+ Padre</button>
       <button id="btn-add-child-to-member" class="toolbar-chip" title="Añadir Hijo/a (Nivel inferior)">⬇️+ Hijo</button>
       <button id="btn-add-spouse-to-member" class="toolbar-chip" title="Añadir Pareja">♥+ Pareja</button>
+      <button id="btn-add-sibling-to-member" class="toolbar-chip" title="Añadir Hermano/a (Mismo nivel)">↔️+ Hermano</button>
       <button id="btn-edit-current-member" class="toolbar-chip" title="Editar biografía y vínculos">✏️</button>
       <button id="btn-upload-for-member" class="toolbar-chip" title="Subir archivo a Drive">📤</button>
       <button id="btn-delete-current-member" class="toolbar-chip danger-chip" title="Eliminar familiar">🗑️</button>
@@ -432,18 +432,22 @@
     <nav class="drawer-tabs">
       <button class="drawer-tab active" data-tab="bio">
         <span>📜 Bio</span>
+        <span id="tab-pending-bio" class="tab-badge hidden" title="Pendiente de validación">⏳</span>
       </button>
       <button class="drawer-tab" data-tab="letters">
         <span>✉️ Voz</span>
         <span id="tab-count-letters" class="tab-badge">1</span>
+        <span id="tab-pending-letters" class="tab-badge hidden" title="Pendiente de validación">⏳</span>
       </button>
       <button class="drawer-tab" data-tab="photos">
         <span>📷 Fotos</span>
         <span id="tab-count-photos" class="tab-badge">2</span>
+        <span id="tab-pending-photos" class="tab-badge hidden" title="Pendiente de validación">⏳</span>
       </button>
       <button class="drawer-tab" data-tab="videos">
         <span>🎬 Videos</span>
         <span id="tab-count-videos" class="tab-badge">1</span>
+        <span id="tab-pending-videos" class="tab-badge hidden" title="Pendiente de validación">⏳</span>
       </button>
     </nav>
 
@@ -816,17 +820,8 @@
             <input type="text" id="member-role-input" placeholder="Ej: Bisabuelo, Nieto..." data-label="Rol o Parentesco" required />
           </label>
           <label>
-            Nivel Generacional:
-            <select id="member-gen-select">
-              <option value="-1">Nivel -1 · Tatarabuelos</option>
-              <option value="0">Nivel 0 · Bisabuelos</option>
-              <option value="1">Nivel 1 · Abuelos</option>
-              <option value="2">Nivel 2 · Padres y Tíos</option>
-              <option value="3" selected>Nivel 3 · Hermanos y Primos</option>
-              <option value="4">Nivel 4 · Hijos y Sobrinos</option>
-              <option value="5">Nivel 5 · Nietos</option>
-              <option value="6">Nivel 6 · Bisnietos</option>
-            </select>
+            Nivel Genealógico:
+            <select id="member-gen-select"></select>
           </label>
         </div>
 
@@ -878,6 +873,14 @@
             <button type="button" id="btn-add-partnership-row" class="btn-secondary btn-xs">➕ Agregar nupcia</button>
           </div>
           <div id="member-partnerships-list" class="partnerships-rows-container"></div>
+        </div>
+
+        <div class="nupcias-form-section">
+          <div class="nupcias-form-header">
+            <span>↔️ Hermanos directos (opcional, con o sin padres)</span>
+            <button type="button" id="btn-add-sibling-row" class="btn-secondary btn-xs">➕ Agregar hermano/a</button>
+          </div>
+          <div id="member-siblings-list" class="partnerships-rows-container"></div>
         </div>
 
         <div class="form-row">
@@ -1064,9 +1067,12 @@
       </div>
       <form id="form-submit-comment" class="modal-form space-y-2" novalidate>
         <label>
-          Tu nombre (quien envía la sugerencia):
+          Tu nombre visible (quien envía la sugerencia):
           <input type="text" id="comment-author-input" placeholder="Ej: Lucía Álvarez" data-label="Tu nombre" required />
         </label>
+        <div id="comment-verified-identity" class="text-[11px] text-stone-600 bg-stone-100 border border-stone-200 rounded-lg px-2.5 py-1.5">
+          🔐 Identidad registrada de sesión: —
+        </div>
         <div class="form-row">
           <label>
             Familiar relacionado:
@@ -1246,6 +1252,6 @@
   <!-- TOAST DE NOTIFICACIÓN -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=15"></script>
+  <script src="./app.js?v=17"></script>
 </body>
 </html>
