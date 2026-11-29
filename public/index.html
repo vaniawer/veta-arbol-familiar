@@ -29,7 +29,7 @@
       };
     }
   </script>
-  <link rel="stylesheet" href="./styles.css?v=14" />
+  <link rel="stylesheet" href="./styles.css?v=15" />
 </head>
 <body>
   <!-- ========================================================================
@@ -104,6 +104,10 @@
         <span>🔑 PIN sin Google</span>
         <span>📱 Android & iOS</span>
       </div>
+
+      <button type="button" id="btn-logout-session" class="btn-secondary w-full py-2 text-xs mt-3 hidden">
+        🚪 Cerrar sesión actual
+      </button>
     </div>
   </div>
 
@@ -546,9 +550,14 @@
         <h4 class="perm-subtitle">🔑 Códigos / PIN para Parientes sin Cuenta de Google</h4>
         <div id="access-codes-list" class="perm-list"></div>
 
-        <form id="form-add-access-code" class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 mt-2" novalidate>
+        <form id="form-add-access-code" class="grid grid-cols-1 sm:grid-cols-4 gap-1.5 mt-2" novalidate>
           <input type="text" id="input-new-code-label" class="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white" placeholder="Etiqueta (ej: Tía Marta)" data-label="Etiqueta del código" required />
           <input type="text" id="input-new-code-pin" class="border border-stone-300 rounded-lg px-2.5 py-1.5 text-xs bg-white uppercase" placeholder="Código (ej: MARTA-48)" data-label="Código o PIN" required />
+          <select id="input-new-code-days" class="border border-stone-300 rounded-lg px-2 py-1.5 text-xs bg-white" title="Vigencia máxima 30 días">
+            <option value="7">⏳ 7 días</option>
+            <option value="15">⏳ 15 días</option>
+            <option value="30" selected>⏳ 30 días (máx.)</option>
+          </select>
           <div class="flex gap-1.5">
             <select id="input-new-code-role" class="flex-1 border border-stone-300 rounded-lg px-2 py-1.5 text-xs bg-white">
               <option value="Lector">👁️ Lector</option>
@@ -1237,7 +1246,6 @@
   <!-- TOAST DE NOTIFICACIÓN -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./fallback-data.js?v=14"></script>
-  <script src="./app.js?v=14"></script>
+  <script src="./app.js?v=15"></script>
 </body>
 </html>

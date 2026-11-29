@@ -1,10 +1,9 @@
-const CACHE_NAME = "arbol-familiar-v14";
+const CACHE_NAME = "arbol-familiar-v15";
 const ASSETS = [
   "/",
   "/index.html",
-  "/styles.css?v=14",
-  "/app.js?v=14",
-  "/fallback-data.js?v=14",
+  "/styles.css?v=15",
+  "/app.js?v=15",
   "/manifest.json"
 ];
 
@@ -28,24 +27,8 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
 
-  // No guardar audio dinámico ni descargas originales en el caché permanente
-  if (url.pathname === "/api/tts" || url.pathname === "/api/family/photo-download") return;
-
-  // Para /api/family usar siempre red primero y guardar solo como respaldo offline
-  if (url.pathname.startsWith("/api/")) {
-    event.respondWith(
-      fetch(event.request)
-        .then((response) => {
-          if (response.ok) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return response;
-        })
-        .catch(() => caches.match(event.request))
-    );
-    return;
-  }
+  // Nunca almacenar respuestas de API privada ni archivos subidos en caché compartida
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/uploads/")) return;
 
   event.respondWith(
     fetch(event.request)

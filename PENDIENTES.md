@@ -213,8 +213,132 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 ---
 
 ## 21. Vencimiento temporal de códigos de acceso sin cuenta de Google (máximo 30 días)
-- **Estado:** `[ ] Pendiente`
+- **Estado:** `[x] Arreglado/Incorporado`
 - **Descripción:** Establecer que todos los códigos de acceso / PIN familiares generados para ingresar sin cuenta de Google sean temporales, con una vigencia máxima de **30 días** desde su emisión. Permitir configurar la duración (con tope de 30 días), mostrar la fecha de vencimiento en el panel de administración y rechazar el acceso (tanto en el ingreso como en sesiones activas) una vez vencido el código.
 - **Archivos involucrados:**
   - `server.py` (`POST /api/family/access-codes`, `POST /api/family/auth-code`, `get_user_role()`)
   - `public/index.html`, `public/app.js` (creación y listado de códigos en el panel de administración)
+
+---
+
+## 22. Mostrar hermanos en el panel lateral de la infografía
+- **Estado:** `[ ] Pendiente`
+- **Descripción:** Mostrar la información de los hermanos dentro del panel lateral de la infografía (`#member-drawer`) y la vista foco. No es necesario unirlos mediante líneas adicionales en el mapa, pero deben figurar visibles en la ficha del familiar.
+- **Propuesta técnica:**
+  - Calcular la lista de hermanos tanto por coincidencia en `parentIds` (hermanos y medio hermanos) como por vínculos explícitos `siblingIds`.
+  - Renderizar una sección con chips clickeables de hermanos en `#member-drawer` y `renderFocusView()`.
+- **Archivos involucrados:**
+  - `public/app.js` (`openMemberDrawer()`, `renderFocusView()`), `public/index.html`, `public/styles.css`
+
+---
+
+## 23. Permitir agregar hermanos directamente (con o sin padres establecidos)
+- **Estado:** `[ ] Pendiente`
+- **Descripción:** Permitir agregar hermanos solamente, ya sea que compartan padres o no con otro pariente (por ejemplo, hermanos de abuelos sin bisabuelos establecidos desde la vista del propietario), pudiendo luego completar normalmente sus correspondientes familias (parejas, hijos, etc.).
+- **Propuesta técnica:**
+  - Incorporar el campo recíproco `siblingIds` en cada integrante, sincronizado en `sync_member_into_tree()` y limpiado en `remove_member_from_tree()`.
+  - Añadir acción rápida *"Agregar hermano/a"* que preseleccione el mismo nivel generacional, vincule ambos perfiles y herede `parentIds` si existieran.
+- **Archivos involucrados:**
+  - `server.py` (`sync_member_into_tree()`, `remove_member_from_tree()`, `tidy_family_layout()`)
+  - `public/index.html`, `public/app.js`
+
+---
+
+## 24. Orden del mapa independiente por Co-editor y estructura global exclusiva del Propietario
+- **Estado:** `[ ] Pendiente`
+- **Descripción:** Hacer que la disposición de las fichas en el mapa sea independiente para cada Co-editor: si un Co-editor mueve fichas de lugar, esa organización debe quedar guardada únicamente para ese usuario. Solo el Propietario puede fijar la estructura base compartida para todos los usuarios, incluidos los co-editores.
+- **Propuesta técnica:**
+  - Guardar un diccionario `userLayouts[userEmail]` (`{ memberId: { x, y } }`) en el JSON del árbol cuando el actor en `POST /api/family/positions` sea `Co-editor`; cuando sea `Propietario`, actualizar las coordenadas base (`member.x`, `member.y`).
+  - Al servir `GET /api/family`, aplicar automáticamente `userLayouts[sessionEmail]` si existe (con opción para el Co-editor de restablecer la vista del Propietario).
+- **Archivos involucrados:**
+  - `server.py` (`_post_positions()`, `GET /api/family`)
+  - `public/app.js` (`saveNodePositions()`, `fetchFamilyTree()`)
+
+---
+
+## 25. Corregir desborde horizontal del cuadro de texto en el formulario de carga de archivos
+- **Estado:** `[ ] Pendiente`
+- **Descripción:** El `<textarea>` redimensionable del formulario de carga de archivos (`#form-upload-media`) permite estirarse hacia afuera de los márgenes del modal. Debe limitarse el redimensionamiento para que solo se extienda verticalmente hacia abajo (o ensanchar levemente el modal completo dentro de los márgenes).
+- **Propuesta técnica:**
+  - Fijar `resize: vertical; max-width: 100%; box-sizing: border-box;` en `.modal-form textarea` y otorgar un ancho máximo más cómodo al modal de carga en escritorio.
+- **Archivos involucrados:**
+  - `public/styles.css` (`.modal-form textarea`, `.modal-card`), `public/index.html` (`#form-upload-media`)
+
+---
+
+## 26. Aprobación del Propietario para videos "solo Drive" de Co-editores y migración Drive → YouTube
+- **Estado:** `[ ] Pendiente`
+- **Descripción:** Los videos que los Co-editores definan subir únicamente al Drive del Propietario deberán requerir aprobación del titular; si la solicitud es rechazada, el video se envía a la papelera (`_papelera/`). De igual modo, un video ya cargado en Drive deberá poder subirse/migrarse luego a YouTube (Oculto) para liberar espacio del Drive.
+- **Propuesta técnica:**
+  - Extender `pendingApprovals` con el tipo `approve_drive_video` cuando un Co-editor sube un video con `youtubeUpload: false` (quedando pendiente de aprobación; si se rechaza, mover archivo físico con `move_upload_to_trash()`).
+  - Agregar acción y endpoint para migrar un video de Drive a YouTube Oculto (asociando `youtubeUnlistedId` y enviando el archivo local a `_papelera/`).
+- **Archivos involucrados:**
+  - `server.py` (`/api/family/upload`, `/api/family/resolve-approval`, endpoint de migración de video)
+  - `public/app.js` (`renderMemberVideos()`, `renderApprovalsModalContent()`)
+
+---
+
+## 27. Actualización automática del campo "Rol / parentesco" y datos derivados en tarjetas
+- **Estado:** `[ ] Pendiente`
+- **Descripción:** Actualizar automáticamente el campo *"Rol / parentesco"* y cualquier otro campo derivado que se muestre en las tarjetas cuando cambie algún parámetro de la biografía o estado vincular del pariente (por ejemplo, al pasar una nupcia de pareja actual a ex-pareja, actualizar *"Pareja de…"* a *"Ex-pareja de…"* o *"Viudo/a de…"*).
+- **Propuesta técnica:**
+  - Centralizar el recalculo/sincronización de etiquetas derivadas de rol/parentesco en `sync_member_into_tree()` y en el renderizado de tarjetas, vista foco y ficha lateral cuando el rol derive de una relación existente.
+- **Archivos involucrados:**
+  - `server.py` (`sync_member_into_tree()`), `public/app.js` (`renderNodes()`, `renderFocusView()`, `openMemberDrawer()`, `setupMemberModal()`)
+
+---
+
+## 28. Reglas estrictas de cardinalidad y parentesco (tope de 2 padres sin duplicados)
+- **Estado:** `[ ] Pendiente`
+- **Descripción:** Impedir agregar parientes en vínculos que ya están completos o habilitados: un padre puede tener muchos hijos, pero un hijo no puede tener más de 2 padres. Cuando una persona ya tiene sus 2 padres definidos, no debe ofrecerse agregar un tercero sino editar los padres actualmente cargados. Ante una separación entre padres, solo cambia la relación entre los adultos (`♥` → `♡`), conservando ambos padres del hijo. Aplicar reglas equivalentes de no-duplicación y coherencia al resto de parentescos (evitar auto-vínculos, ciclos ancestrales y relaciones duplicadas).
+- **Propuesta técnica:**
+  - Validar en backend (`sync_member_into_tree()` / `_post_member()`) el tope `len(parentIds) <= 2`, ausencia de ciclos generacionales y vínculos únicos.
+  - En el frontend, ocultar *"Agregar padre/madre"* cuando `parentIds.length >= 2` y reemplazarlo por *"✏️ Editar padres actuales"*.
+- **Archivos involucrados:**
+  - `server.py` (`sync_member_into_tree()`, `_post_member()`), `public/app.js` (`openMemberDrawer()`, `openMemberModal()`, `setupMemberModal()`)
+
+---
+
+## 29. Reemplazar "Generación 1, 2, 3…" por niveles genealógicos dinámicos
+- **Estado:** `[ ] Pendiente`
+- **Descripción:** Eliminar el sistema numérico fijo (*Generación 1, 2, 3…*) y reemplazarlo por niveles genealógicos nombrados (*Tatarabuelos, Bisabuelos, Abuelos, Padres, Hijos, Nietos, Bisnietos, Tataranietos…*) que se creen o actualicen dinámicamente a medida que se cargan familiares en niveles superiores o inferiores.
+- **Propuesta técnica:**
+  - Conservar un índice entero relativo (admitiendo valores negativos y positivos al agregar ancestros o descendientes) y traducirlo dinámicamente en `getGenerationLabel()` según la generación de referencia del árbol, actualizando bandas del mapa, vista lista, vista foco y selectores del formulario sin romper IDs existentes.
+- **Archivos involucrados:**
+  - `public/app.js` (`getGenerationLabel()`, `renderGenerationBands()`, `renderCompactListView()`, `renderFocusView()`, `openMemberModal()`)
+  - `public/index.html`, `server.py` (`tidy_family_layout()`)
+
+---
+
+## 30. Advertencias de eliminación por apartado, vista previa en aprobaciones y código de referencia por archivo
+- **Estado:** `[ ] Pendiente`
+- **Descripción:**
+  - Mostrar las advertencias de eliminación pendiente dentro de cada apartado específico del panel lateral (fotos, videos, cartas o audios).
+  - En la notificación que llega al panel del Propietario, incluir un modo para previsualizar el material que se pretende eliminar.
+  - Asignar además un código interno discreto y fácil de identificar para cada elemento (ej. iniciales del pariente + referencia de nivel + `foto`/`video`/`carta`/`voz` + número secuencial, como `vr-nivel2-foto-0023`), visible discretamente en la descripción del ítem y aprovechable a futuro para una subida masiva vía cliente.
+- **Propuesta técnica:**
+  - Generar y persistir un código `refCode` secuencial atado al `member.id` (mostrando el nivel dinámicamente), mostrar avisos por sección/ítem en `#member-drawer`, agregar vista previa multimedia en `renderApprovalsModalContent()`, y dejar la convención lista para futura carga masiva por lote/ZIP en cliente.
+- **Archivos involucrados:**
+  - `server.py` (`/api/family/upload`, `/api/family/delete-media`, generador de `refCode`)
+  - `public/app.js` (`renderMemberPhotos()`, `renderMemberLetters()`, `renderMemberVideos()`, `renderMemberBioAudio()`, `renderApprovalsModalContent()`)
+  - `public/styles.css`
+
+---
+
+## 31. En sugerencias, permitir editar solo el nombre y registrar identidad real de sesión
+- **Estado:** `[ ] Pendiente`
+- **Descripción:** En el campo de sugerencias enviadas por cualquier persona (incluido el Propietario), solo debe poder editarse su nombre visible. La notificación que llega al panel debe mostrar automáticamente la cuenta de Google asociada al perfil o, en su defecto, el perfil/nombre y código preestablecido con el que ingresó al árbol.
+- **Propuesta técnica:**
+  - Mantener editable únicamente `#comment-author-input` en `#modal-comment` y adjuntar en `_post_comments()` los metadatos verificados de la sesión (`sessionEmail`, método Google o código/etiqueta PIN), mostrándolos en `renderCommentsInbox()`.
+- **Archivos involucrados:**
+  - `server.py` (`_post_comments()`), `public/index.html` (`#modal-comment`), `public/app.js` (`setupCommentsModal()`, `renderCommentsInbox()`)
+
+---
+
+## 32. Temas del lienzo por usuario (claro, oscuro y color personalizado)
+- **Estado:** `[ ] Pendiente`
+- **Descripción:** Implementar temas visuales en el lienzo (*Claro*, *Oscuro* y *Color personalizado*). Esta configuración debe guardarse por usuario de forma privada y nadie más puede modificarla, ni siquiera el Propietario.
+- **Propuesta técnica:**
+  - Definir variantes por variables CSS en `:root` (`[data-theme="light"]`, `[data-theme="dark"]`, `[data-theme="custom"]` con color personalizado) y persistir la preferencia exclusivamente para el usuario activo (`localStorage` por perfil + opcionalmente preferencia privada por sesión en `server.py` editable solo por su titular).
+- **Archivos involucrados:**
+  - `public/styles.css`, `public/index.html`, `public/app.js`, `server.py`

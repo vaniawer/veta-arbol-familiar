@@ -23,8 +23,13 @@ from PIL import Image, ImageDraw
 import server
 
 
+def _auth_cookie(email, name=""):
+    return f"__session={server.make_session_token(email, display_name=name)}"
+
+
 class FamilyTreeServerTests(unittest.TestCase):
     def setUp(self):
+        server.PIN_ATTEMPTS.clear()
         with open(server.DATA_FILE, "r", encoding="utf-8") as f:
             self.base_data = json.load(f)
 
@@ -141,32 +146,48 @@ class FamilyTreeServerTests(unittest.TestCase):
                 base_url = f"http://127.0.0.1:{port}"
 
                 try:
-                    # 0. Verificar que GET /api/family sin sesión oculta accessCodes
-                    with urllib.request.urlopen(f"{base_url}/api/family", timeout=5) as resp:
+                    owner_hdr = {"Cookie": _auth_cookie("martin.alvarez@gmail.com")}
+                    co_hdr = {"Cookie": _auth_cookie("elena.conti@gmail.com")}
+                    viewer_hdr = {"Cookie": _auth_cookie("lucia.alvarez@gmail.com")}
+
+                    # 0. Verificar que GET /api/family sin sesión devuelve 401 y con sesión Lector oculta accessCodes
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_anon:
+                        urllib.request.urlopen(f"{base_url}/api/family", timeout=5)
+                    self.assertEqual(ctx_anon.exception.code, 401)
+                    ctx_anon.exception.close()
+
+                    req_pub = urllib.request.Request(f"{base_url}/api/family", headers=viewer_hdr)
+                    with urllib.request.urlopen(req_pub, timeout=5) as resp:
                         pub_data = json.loads(resp.read().decode())
                     self.assertNotIn("accessCodes", pub_data.get("metadata", {}))
 
-                    # 0b. Verificar que userEmail vacío no otorga rol Propietario (403)
+                    # 0b. Cookie de Lectora intentando suplantar userEmail en el body -> 403
                     req_empty_auth = urllib.request.Request(
                         f"{base_url}/api/family/delete-member",
-                        data=json.dumps({"userEmail": "", "memberId": "abuelo-pat"}).encode(),
-                        headers={"Content-Type": "application/json"},
+                        data=json.dumps({"userEmail": "martin.alvarez@gmail.com", "memberId": "abuelo-pat"}).encode(),
+                        headers={"Content-Type": "application/json", **viewer_hdr},
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as ctx_empty:
                         urllib.request.urlopen(req_empty_auth, timeout=5)
                     self.assertEqual(ctx_empty.exception.code, 403)
+                    ctx_empty.exception.close()
 
-                    # 0c. Verificar sanitización de prefijo y base64 inválido en save_data_url_file
+                    # 0c. Verificar sanitización de prefijo, base64 inválido y bloqueo de MIME .bin en save_data_url_file
                     bad_url, bad_kb = server.save_data_url_file("data:image/jpeg;base64,!!!NOTBASE64!!!", "drive_fotos")
                     self.assertIsNone(bad_url)
                     self.assertEqual(bad_kb, 0)
+                    bin_url, bin_kb = server.save_data_url_file(
+                        "data:application/x-msdownload;base64,TVqQAAMAAAA=", "drive_fotos", "virus", "bad.exe"
+                    )
+                    self.assertIsNone(bin_url)
+                    self.assertEqual(bin_kb, 0)
                     safe_url, _ = server.save_data_url_file(
                         "data:image/png;base64,iVBORw0KGgo=", "drive_fotos", "../../evil"
                     )
                     self.assertTrue(safe_url.startswith("./uploads/drive_fotos/evil-"))
 
-                    # 1. Preprocesado OCR
+                    # 1. Preprocesado OCR (con sesión de editor)
                     img = Image.new("RGB", (400, 120), "#f3e8d2")
                     ImageDraw.Draw(img).text((20, 40), "Carta 1965", fill="#251e19")
                     buf = io.BytesIO()
@@ -176,7 +197,7 @@ class FamilyTreeServerTests(unittest.TestCase):
                     req_ocr = urllib.request.Request(
                         f"{base_url}/api/ocr",
                         data=json.dumps({"dataUrl": img_b64}).encode(),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", **owner_hdr},
                         method="POST",
                     )
                     with urllib.request.urlopen(req_ocr, timeout=5) as resp:
@@ -189,7 +210,6 @@ class FamilyTreeServerTests(unittest.TestCase):
                     req_aud = urllib.request.Request(
                         f"{base_url}/api/family/upload",
                         data=json.dumps({
-                            "userEmail": "martin.alvarez@gmail.com",
                             "memberId": "abuelo-pat",
                             "mediaType": "audio",
                             "audioTarget": "bio",
@@ -197,7 +217,7 @@ class FamilyTreeServerTests(unittest.TestCase):
                             "date": "2026",
                             "dataUrl": audio_b64,
                         }).encode(),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", **owner_hdr},
                         method="POST",
                     )
                     with urllib.request.urlopen(req_aud, timeout=5) as resp:
@@ -214,7 +234,7 @@ class FamilyTreeServerTests(unittest.TestCase):
                             "category": "Corrección de fecha o dato",
                             "message": "Nació en junio, no en mayo.",
                         }).encode(),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", **viewer_hdr},
                         method="POST",
                     )
                     with urllib.request.urlopen(req_cmt, timeout=5) as resp:
@@ -225,40 +245,57 @@ class FamilyTreeServerTests(unittest.TestCase):
                     req_block = urllib.request.Request(
                         f"{base_url}/api/family/comments/resolve",
                         data=json.dumps({
-                            "userEmail": "lucia.alvarez@gmail.com",
                             "commentId": cmt_id,
                             "action": "resolved",
                         }).encode(),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", **viewer_hdr},
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as ctx:
                         urllib.request.urlopen(req_block, timeout=5)
                     self.assertEqual(ctx.exception.code, 403)
+                    ctx.exception.close()
 
-                    # 4. Acceso por código PIN sin cuenta de Google
+                    # 4. Propietario crea código temporal y se autentica por PIN (recibe cookie __session y expiresAt)
+                    req_mk_pin = urllib.request.Request(
+                        f"{base_url}/api/family/access-codes",
+                        data=json.dumps({
+                            "action": "create",
+                            "code": "FAMILIA-TEMP",
+                            "label": "Tía Marta",
+                            "role": "Lector",
+                            "days": 15,
+                        }).encode(),
+                        headers={"Content-Type": "application/json", **owner_hdr},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_mk_pin, timeout=5) as resp:
+                        mk_res = json.loads(resp.read().decode())
+                    self.assertTrue(mk_res["ok"])
+
                     req_pin = urllib.request.Request(
                         f"{base_url}/api/family/auth-code",
-                        data=json.dumps({"code": "FAMILIA-2026", "name": "Tía Marta"}).encode(),
+                        data=json.dumps({"code": "FAMILIA-TEMP", "name": "Tía Marta"}).encode(),
                         headers={"Content-Type": "application/json"},
                         method="POST",
                     )
                     with urllib.request.urlopen(req_pin, timeout=5) as resp:
                         pin_res = json.loads(resp.read().decode())
+                        self.assertIn("__session=", resp.headers.get("Set-Cookie", ""))
                     self.assertTrue(pin_res["ok"])
                     self.assertEqual(pin_res["role"], "Lector")
+                    self.assertTrue(bool(pin_res.get("expiresAt")))
 
                     # 5. Co-editor no puede crear código Co-editor (se degrada a Lector) ni editar coEditors (403)
                     req_code_co = urllib.request.Request(
                         f"{base_url}/api/family/access-codes",
                         data=json.dumps({
-                            "userEmail": "elena.conti@gmail.com",
                             "action": "create",
                             "code": "PRUEBA-99",
                             "label": "Test",
                             "role": "Co-editor",
                         }).encode(),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", **co_hdr},
                         method="POST",
                     )
                     with urllib.request.urlopen(req_code_co, timeout=5) as resp:
@@ -269,15 +306,15 @@ class FamilyTreeServerTests(unittest.TestCase):
                     req_perm_co = urllib.request.Request(
                         f"{base_url}/api/family/permissions",
                         data=json.dumps({
-                            "requesterEmail": "elena.conti@gmail.com",
                             "coEditors": ["otro@gmail.com"],
                         }).encode(),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", **co_hdr},
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as ctx_perm:
                         urllib.request.urlopen(req_perm_co, timeout=5)
                     self.assertEqual(ctx_perm.exception.code, 403)
+                    ctx_perm.exception.close()
                 finally:
                     httpd.shutdown()
                     httpd.server_close()
@@ -396,63 +433,77 @@ class FamilyTreeServerTests(unittest.TestCase):
                 th.start()
                 base_url = f"http://127.0.0.1:{port}"
 
-                def post_json(path, payload):
+                def post_json(path, payload, cookie_email="martin.alvarez@gmail.com"):
                     req = urllib.request.Request(
                         f"{base_url}{path}",
                         data=json.dumps(payload).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                        headers={
+                            "Content-Type": "application/json",
+                            "Cookie": _auth_cookie(cookie_email),
+                        },
                         method="POST",
                     )
                     with urllib.request.urlopen(req, timeout=5) as resp:
                         return json.loads(resp.read().decode("utf-8"))
 
+                def get_json(path, cookie_email="lucia.alvarez@gmail.com"):
+                    req = urllib.request.Request(f"{base_url}{path}", headers={"Cookie": _auth_cookie(cookie_email)})
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
                 try:
                     # Punto 9: Editar información de foto + Descarga original (Google 200 + log; PIN 403)
-                    pub_before = json.loads(urllib.request.urlopen(f"{base_url}/api/family", timeout=5).read().decode())
+                    pub_before = get_json("/api/family")
                     member0 = next(m for m in pub_before["members"] if m.get("photos"))
                     photo0 = member0["photos"][0]
 
                     upd_res = post_json(
                         "/api/family/update-photo",
                         {
-                            "userEmail": "elena.conti@gmail.com",
                             "memberId": member0["id"],
                             "photoId": photo0["id"],
                             "title": "Título actualizado",
                             "year": "1968",
                             "caption": "Nuevo epígrafe verificado",
                         },
+                        cookie_email="elena.conti@gmail.com",
                     )
                     self.assertTrue(upd_res["ok"])
                     self.assertEqual(upd_res["photo"]["title"], "Título actualizado")
                     self.assertEqual(upd_res["historyLog"][0]["category"], "media_edited")
 
                     # Descarga bloqueada para usuario con Código/PIN
+                    post_json(
+                        "/api/family/access-codes",
+                        {"action": "create", "code": "PIN-L9", "label": "Test L9", "role": "Lector", "days": 7},
+                        cookie_email="martin.alvarez@gmail.com",
+                    )
                     with self.assertRaises(urllib.error.HTTPError) as ctx_pin_dl:
-                        urllib.request.urlopen(
-                            f"{base_url}/api/family/photo-download?memberId={member0['id']}&photoId={photo0['id']}&userEmail=codigo:FAMILIA-2026",
-                            timeout=5,
+                        req_pin_dl = urllib.request.Request(
+                            f"{base_url}/api/family/photo-download?memberId={member0['id']}&photoId={photo0['id']}",
+                            headers={"Cookie": _auth_cookie("codigo:PIN-L9")},
                         )
+                        urllib.request.urlopen(req_pin_dl, timeout=5)
                     self.assertEqual(ctx_pin_dl.exception.code, 403)
                     ctx_pin_dl.exception.close()
 
                     # Descarga permitida para cuenta Google y registrada en el historial
-                    with urllib.request.urlopen(
-                        f"{base_url}/api/family/photo-download?memberId={member0['id']}&photoId={photo0['id']}&userEmail=lucia.alvarez@gmail.com",
-                        timeout=5,
-                    ) as dl_resp:
+                    req_g_dl = urllib.request.Request(
+                        f"{base_url}/api/family/photo-download?memberId={member0['id']}&photoId={photo0['id']}",
+                        headers={"Cookie": _auth_cookie("lucia.alvarez@gmail.com")},
+                    )
+                    with urllib.request.urlopen(req_g_dl, timeout=5) as dl_resp:
                         self.assertEqual(dl_resp.status, 200)
                         self.assertIn("attachment", dl_resp.headers.get("Content-Disposition", ""))
                         self.assertGreater(len(dl_resp.read()), 50)
 
-                    after_dl = json.loads(urllib.request.urlopen(f"{base_url}/api/family", timeout=5).read().decode())
+                    after_dl = get_json("/api/family")
                     self.assertEqual(after_dl["historyLog"][0]["category"], "photo_downloaded")
 
                     # Punto 10: Subida de carta con documento externo (Google Docs) y validación de esquema URL
                     gdoc_res = post_json(
                         "/api/family/upload",
                         {
-                            "userEmail": "martin.alvarez@gmail.com",
                             "memberId": "abuelo-pat",
                             "mediaType": "letter",
                             "title": "Memoria en Google Docs",
@@ -460,6 +511,7 @@ class FamilyTreeServerTests(unittest.TestCase):
                             "externalDocUrl": "https://docs.google.com/document/d/abc123/edit",
                             "description": "Resumen del documento compartido.",
                         },
+                        cookie_email="martin.alvarez@gmail.com",
                     )
                     self.assertTrue(gdoc_res["ok"])
                     self.assertEqual(
@@ -471,13 +523,13 @@ class FamilyTreeServerTests(unittest.TestCase):
                         post_json(
                             "/api/family/upload",
                             {
-                                "userEmail": "martin.alvarez@gmail.com",
                                 "memberId": "abuelo-pat",
                                 "mediaType": "letter",
                                 "title": "Enlace inválido",
                                 "date": "2026",
                                 "externalDocUrl": "javascript:alert(1)",
                             },
+                            cookie_email="martin.alvarez@gmail.com",
                         )
                     self.assertEqual(ctx_bad_url.exception.code, 400)
                     ctx_bad_url.exception.close()
@@ -486,16 +538,19 @@ class FamilyTreeServerTests(unittest.TestCase):
                     c1 = post_json(
                         "/api/family/comments",
                         {"authorName": "Lucía", "memberId": "abuelo-pat", "category": "Sugerencia", "message": "Dato 1"},
+                        cookie_email="lucia.alvarez@gmail.com",
                     )["comment"]["id"]
                     c2 = post_json(
                         "/api/family/comments",
                         {"authorName": "Lucía", "memberId": "abuelo-pat", "category": "Sugerencia", "message": "Dato 2"},
+                        cookie_email="lucia.alvarez@gmail.com",
                     )["comment"]["id"]
 
                     # Co-editor resuelve c1 -> DEBE quedar en historyLog
                     res_co = post_json(
                         "/api/family/comments/resolve",
-                        {"userEmail": "elena.conti@gmail.com", "commentId": c1, "action": "resolved"},
+                        {"commentId": c1, "action": "resolved"},
+                        cookie_email="elena.conti@gmail.com",
                     )
                     self.assertEqual(res_co["historyLog"][0]["category"], "comment_resolved")
                     self.assertEqual(res_co["historyLog"][0]["actorRole"], "Co-editor")
@@ -504,20 +559,23 @@ class FamilyTreeServerTests(unittest.TestCase):
                     # Propietario descarta c2 -> NO debe agregar entrada al historyLog
                     res_owner = post_json(
                         "/api/family/comments/resolve",
-                        {"userEmail": "martin.alvarez@gmail.com", "commentId": c2, "action": "dismiss"},
+                        {"commentId": c2, "action": "dismiss"},
+                        cookie_email="martin.alvarez@gmail.com",
                     )
                     self.assertEqual(len(res_owner["historyLog"]), hist_len_after_co)
 
                     # Co-editor solicita baja y Propietario la rechaza -> decisión del Propietario NO se registra
                     del_req = post_json(
                         "/api/family/delete-member",
-                        {"userEmail": "elena.conti@gmail.com", "memberId": "primo-1", "reason": "Prueba"},
+                        {"memberId": "primo-1", "reason": "Prueba"},
+                        cookie_email="elena.conti@gmail.com",
                     )
                     req_id = del_req["data"]["pendingApprovals"][0]["id"]
                     hist_before_owner_decision = len(del_req["data"]["historyLog"])
                     owner_dec = post_json(
                         "/api/family/resolve-approval",
-                        {"userEmail": "martin.alvarez@gmail.com", "requestId": req_id, "decision": "reject"},
+                        {"requestId": req_id, "decision": "reject"},
+                        cookie_email="martin.alvarez@gmail.com",
                     )
                     self.assertEqual(len(owner_dec["data"]["historyLog"]), hist_before_owner_decision)
 
@@ -527,7 +585,6 @@ class FamilyTreeServerTests(unittest.TestCase):
                             post_json(
                                 "/api/family/member",
                                 {
-                                    "userEmail": "martin.alvarez@gmail.com",
                                     "member": {
                                         "id": "futuro-1",
                                         "name": "Viajero Futuro",
@@ -538,6 +595,7 @@ class FamilyTreeServerTests(unittest.TestCase):
                                         "deathYear": "Presente",
                                     },
                                 },
+                                cookie_email="martin.alvarez@gmail.com",
                             )
                         self.assertEqual(ctx_fut.exception.code, 400)
                         ctx_fut.exception.close()
@@ -546,7 +604,6 @@ class FamilyTreeServerTests(unittest.TestCase):
                     ok_member = post_json(
                         "/api/family/member",
                         {
-                            "userEmail": "martin.alvarez@gmail.com",
                             "member": {
                                 "id": "valido-1990",
                                 "name": "Familiar Válido",
@@ -557,6 +614,7 @@ class FamilyTreeServerTests(unittest.TestCase):
                                 "deathYear": "Presente",
                             },
                         },
+                        cookie_email="martin.alvarez@gmail.com",
                     )
                     self.assertTrue(ok_member["ok"])
                     # Y la alta hecha por el Propietario SÍ queda visible en el historial (no es decisión/sugerencia)
@@ -600,8 +658,11 @@ class FamilyTreeServerTests(unittest.TestCase):
                 th.start()
                 base_url = f"http://127.0.0.1:{port}"
 
-                def post_json(path, payload, extra_headers=None):
-                    hdrs = {"Content-Type": "application/json"}
+                def post_json(path, payload, cookie_email="martin.alvarez@gmail.com", extra_headers=None):
+                    hdrs = {
+                        "Content-Type": "application/json",
+                        "Cookie": _auth_cookie(cookie_email),
+                    }
                     if extra_headers:
                         hdrs.update(extra_headers)
                     req = urllib.request.Request(
@@ -614,15 +675,20 @@ class FamilyTreeServerTests(unittest.TestCase):
                         return json.loads(resp.read().decode("utf-8"))
 
                 try:
-                    # 1. GET /api/family expone cloudOcrEnabled=True pero JAMÁS la clave real
-                    raw_fam = urllib.request.urlopen(f"{base_url}/api/family", timeout=5).read().decode()
+                    # 1. GET /api/family con sesión expone cloudOcrEnabled=True pero JAMÁS la clave real
+                    req_fam = urllib.request.Request(
+                        f"{base_url}/api/family",
+                        headers={"Cookie": _auth_cookie("martin.alvarez@gmail.com")},
+                    )
+                    raw_fam = urllib.request.urlopen(req_fam, timeout=5).read().decode()
                     self.assertNotIn("OWNER-SERVER-SECRET", raw_fam)
                     self.assertTrue(json.loads(raw_fam)["metadata"]["cloudOcrEnabled"])
 
                     # 2. Co-editor local usa Ollama Gemma 3 sin consumir nube
                     loc_res = post_json(
                         "/api/ocr",
-                        {"userEmail": "elena.conti@gmail.com", "dataUrl": img_b64, "useCloud": False},
+                        {"dataUrl": img_b64, "useCloud": False},
+                        cookie_email="elena.conti@gmail.com",
                     )
                     self.assertTrue(loc_res["ok"])
                     self.assertEqual(loc_res["ocrEngine"], "ollama:gemma3:4b")
@@ -632,7 +698,8 @@ class FamilyTreeServerTests(unittest.TestCase):
                     with self.assertRaises(urllib.error.HTTPError) as ctx_co:
                         post_json(
                             "/api/ocr",
-                            {"userEmail": "elena.conti@gmail.com", "dataUrl": img_b64, "useCloud": True},
+                            {"dataUrl": img_b64, "useCloud": True},
+                            cookie_email="elena.conti@gmail.com",
                         )
                     self.assertEqual(ctx_co.exception.code, 403)
                     ctx_co.exception.close()
@@ -642,7 +709,8 @@ class FamilyTreeServerTests(unittest.TestCase):
                     with self.assertRaises(urllib.error.HTTPError) as ctx_vw:
                         post_json(
                             "/api/ocr",
-                            {"userEmail": "lucia.alvarez@gmail.com", "dataUrl": img_b64, "useCloud": True},
+                            {"dataUrl": img_b64, "useCloud": True},
+                            cookie_email="lucia.alvarez@gmail.com",
                             extra_headers={"X-User-Gemini-Key": "VIEWER-KEY"},
                         )
                     self.assertEqual(ctx_vw.exception.code, 403)
@@ -651,7 +719,8 @@ class FamilyTreeServerTests(unittest.TestCase):
                     # 5. Co-editor con su propia clave BYOK -> 200 usando SOLO su clave (jamás la del servidor)
                     byok_res = post_json(
                         "/api/ocr",
-                        {"userEmail": "elena.conti@gmail.com", "dataUrl": img_b64, "useCloud": True},
+                        {"dataUrl": img_b64, "useCloud": True},
+                        cookie_email="elena.conti@gmail.com",
                         extra_headers={"X-User-Gemini-Key": "COEDITOR-BYOK-KEY"},
                     )
                     self.assertTrue(byok_res["ok"])
@@ -661,7 +730,8 @@ class FamilyTreeServerTests(unittest.TestCase):
                     # 6. Propietario usando Gemini del servidor -> 200 con clave del servidor
                     own_res = post_json(
                         "/api/ocr",
-                        {"userEmail": "martin.alvarez@gmail.com", "dataUrl": img_b64, "useCloud": True},
+                        {"dataUrl": img_b64, "useCloud": True},
+                        cookie_email="martin.alvarez@gmail.com",
                     )
                     self.assertTrue(own_res["ok"])
                     self.assertEqual(own_res["ocrEngine"], "gemini:owner")
@@ -671,7 +741,6 @@ class FamilyTreeServerTests(unittest.TestCase):
                     up_res = post_json(
                         "/api/family/upload",
                         {
-                            "userEmail": "elena.conti@gmail.com",
                             "memberId": "abuelo-pat",
                             "mediaType": "letter",
                             "title": "Carta manuscrita 1952",
@@ -679,12 +748,14 @@ class FamilyTreeServerTests(unittest.TestCase):
                             "dataUrl": img_b64,
                             "ocrStatus": "image_only",
                         },
+                        cookie_email="elena.conti@gmail.com",
                     )
                     letter_id = up_res["member"]["letters"][-1]["id"]
 
                     req_res = post_json(
                         "/api/family/request-cloud-ocr",
-                        {"userEmail": "elena.conti@gmail.com", "memberId": "abuelo-pat", "letterId": letter_id},
+                        {"memberId": "abuelo-pat", "letterId": letter_id},
+                        cookie_email="elena.conti@gmail.com",
                     )
                     self.assertEqual(req_res["status"], "pending_approval")
                     req_id = req_res["data"]["pendingApprovals"][0]["id"]
@@ -694,7 +765,8 @@ class FamilyTreeServerTests(unittest.TestCase):
                     # Propietario autoriza -> se ejecuta Gemini y actualiza la carta sin loguear decisión del Propietario
                     app_res = post_json(
                         "/api/family/resolve-approval",
-                        {"userEmail": "martin.alvarez@gmail.com", "requestId": req_id, "decision": "approve"},
+                        {"requestId": req_id, "decision": "approve"},
+                        cookie_email="martin.alvarez@gmail.com",
                     )
                     self.assertTrue(app_res["ok"])
                     self.assertEqual(len(app_res["data"]["pendingApprovals"]), 0)
@@ -727,18 +799,23 @@ class FamilyTreeServerTests(unittest.TestCase):
 
             with mock.patch.object(server, "STATE_FILE", tmp_state), mock.patch.object(
                 server, "UPLOADS_DIR", tmp_uploads
-            ), mock.patch.object(server, "PUBLIC_DIR", tmp_path):
+            ), mock.patch.object(server, "PUBLIC_DIR", tmp_path), mock.patch.dict(
+                server.os.environ, {"ADMIN_EMAILS": "carolina.mendoza@gmail.com"}
+            ):
                 httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FamilyTreeHandler)
                 port = httpd.server_address[1]
                 th = threading.Thread(target=httpd.serve_forever, daemon=True)
                 th.start()
                 base_url = f"http://127.0.0.1:{port}"
 
-                def post_json(path, payload):
+                def post_json(path, payload, cookie_email="martin.alvarez@gmail.com"):
                     req = urllib.request.Request(
                         f"{base_url}{path}",
                         data=json.dumps(payload).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                        headers={
+                            "Content-Type": "application/json",
+                            "Cookie": _auth_cookie(cookie_email),
+                        },
                         method="POST",
                     )
                     with urllib.request.urlopen(req, timeout=5) as resp:
@@ -749,7 +826,6 @@ class FamilyTreeServerTests(unittest.TestCase):
                     up_ltr = post_json(
                         "/api/family/upload",
                         {
-                            "userEmail": "martin.alvarez@gmail.com",
                             "memberId": "abuelo-pat",
                             "mediaType": "letter",
                             "title": "Carta para borrar",
@@ -757,6 +833,7 @@ class FamilyTreeServerTests(unittest.TestCase):
                             "dataUrl": img_b64,
                             "description": "Texto de prueba",
                         },
+                        cookie_email="martin.alvarez@gmail.com",
                     )
                     ltr_obj = up_ltr["member"]["letters"][-1]
                     ltr_id = ltr_obj["id"]
@@ -767,7 +844,8 @@ class FamilyTreeServerTests(unittest.TestCase):
                     with self.assertRaises(urllib.error.HTTPError) as ctx_vw:
                         post_json(
                             "/api/family/delete-media",
-                            {"userEmail": "lucia.alvarez@gmail.com", "memberId": "abuelo-pat", "mediaType": "letter", "mediaId": ltr_id},
+                            {"memberId": "abuelo-pat", "mediaType": "letter", "mediaId": ltr_id},
+                            cookie_email="lucia.alvarez@gmail.com",
                         )
                     self.assertEqual(ctx_vw.exception.code, 403)
                     ctx_vw.exception.close()
@@ -776,12 +854,12 @@ class FamilyTreeServerTests(unittest.TestCase):
                     co_del = post_json(
                         "/api/family/delete-media",
                         {
-                            "userEmail": "elena.conti@gmail.com",
                             "memberId": "abuelo-pat",
                             "mediaType": "letter",
                             "mediaId": ltr_id,
                             "reason": "Escaneo borroso",
                         },
+                        cookie_email="elena.conti@gmail.com",
                     )
                     self.assertEqual(co_del["status"], "pending_approval")
                     req_id = co_del["data"]["pendingApprovals"][0]["id"]
@@ -792,7 +870,8 @@ class FamilyTreeServerTests(unittest.TestCase):
                     hist_before = len(co_del["data"]["historyLog"])
                     ok_app = post_json(
                         "/api/family/resolve-approval",
-                        {"userEmail": "martin.alvarez@gmail.com", "requestId": req_id, "decision": "approve"},
+                        {"requestId": req_id, "decision": "approve"},
+                        cookie_email="martin.alvarez@gmail.com",
                     )
                     self.assertTrue(ok_app["ok"])
                     self.assertEqual(len(ok_app["data"]["historyLog"]), hist_before)
@@ -804,7 +883,6 @@ class FamilyTreeServerTests(unittest.TestCase):
                     post_json(
                         "/api/family/upload",
                         {
-                            "userEmail": "martin.alvarez@gmail.com",
                             "memberId": "abuelo-pat",
                             "mediaType": "audio",
                             "audioTarget": "bio",
@@ -812,57 +890,99 @@ class FamilyTreeServerTests(unittest.TestCase):
                             "date": "2026",
                             "dataUrl": audio_b64,
                         },
+                        cookie_email="martin.alvarez@gmail.com",
                     )
                     del_aud = post_json(
                         "/api/family/delete-media",
-                        {"userEmail": "martin.alvarez@gmail.com", "memberId": "abuelo-pat", "mediaType": "bio_audio", "mediaId": "bio"},
+                        {"memberId": "abuelo-pat", "mediaType": "bio_audio", "mediaId": "bio"},
+                        cookie_email="martin.alvarez@gmail.com",
                     )
                     self.assertEqual(del_aud["status"], "deleted")
                     abuelo_after = next(m for m in del_aud["data"]["members"] if m["id"] == "abuelo-pat")
                     self.assertIsNone(abuelo_after.get("bioAudioUrl"))
 
-                    # === PUNTO 20: Crear segundo árbol, vincular y verificar lectura cruzada Solo Lectura ===
+                    # === PUNTO 20 + Hallazgo #2: Crear segundo árbol y verificar lectura cruzada solo si destino vinculó ===
+                    # Un simple Lector NO puede crear árboles (403)
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_no_tree:
+                        post_json(
+                            "/api/trees",
+                            {"name": "Árbol Spam"},
+                            cookie_email="lucia.alvarez@gmail.com",
+                        )
+                    self.assertEqual(ctx_no_tree.exception.code, 403)
+                    ctx_no_tree.exception.close()
+
                     new_tree = post_json(
                         "/api/trees",
                         {
-                            "ownerEmail": "carolina.mendoza@gmail.com",
                             "name": "Familia Mendoza",
                             "founderName": "Carolina Mendoza",
                             "founderBirthYear": "1978",
                             "founderRole": "Fundadora",
                         },
+                        cookie_email="carolina.mendoza@gmail.com",
                     )
                     self.assertTrue(new_tree["ok"])
                     mendoza_id = new_tree["tree"]["id"]
 
-                    # Antes de vincular, Lucía (lectora de default) NO puede acceder al árbol Mendoza (403)
+                    # Antes de vincular, Lucía (lectora de default) NO ve Mendoza en /api/trees y recibe 403 en /api/family
+                    req_trees_lu = urllib.request.Request(
+                        f"{base_url}/api/trees",
+                        headers={"Cookie": _auth_cookie("lucia.alvarez@gmail.com")},
+                    )
+                    trees_lu = json.loads(urllib.request.urlopen(req_trees_lu, timeout=5).read().decode())
+                    self.assertFalse(any(t["id"] == mendoza_id for t in trees_lu["trees"]))
+
                     with self.assertRaises(urllib.error.HTTPError) as ctx_denied:
-                        urllib.request.urlopen(
-                            f"{base_url}/api/family?treeId={mendoza_id}&userEmail=lucia.alvarez@gmail.com",
-                            timeout=5,
+                        req_den = urllib.request.Request(
+                            f"{base_url}/api/family?treeId={mendoza_id}",
+                            headers={"Cookie": _auth_cookie("lucia.alvarez@gmail.com")},
                         )
+                        urllib.request.urlopen(req_den, timeout=5)
                     self.assertEqual(ctx_denied.exception.code, 403)
                     ctx_denied.exception.close()
 
-                    # Vincular un miembro de default con Familia Mendoza
+                    # Enlace unilateral desde default hacia Mendoza NO otorga acceso cruzado a Mendoza
                     lnk_res = post_json(
                         "/api/family/link-tree",
                         {
                             "treeId": "default",
-                            "userEmail": "martin.alvarez@gmail.com",
                             "memberId": "tio-mat",
                             "targetTreeId": mendoza_id,
                             "relationNote": "Familia de Carolina",
                         },
+                        cookie_email="martin.alvarez@gmail.com",
                     )
                     self.assertTrue(lnk_res["ok"])
                     self.assertEqual(lnk_res["member"]["linkedTrees"][0]["treeId"], mendoza_id)
 
-                    # Tras vincular, Lucía tiene lectura cruzada automática en modo Solo Lectura en Familia Mendoza
-                    with urllib.request.urlopen(
-                        f"{base_url}/api/family?treeId={mendoza_id}&userEmail=lucia.alvarez@gmail.com",
-                        timeout=5,
-                    ) as resp_cross:
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_unilat:
+                        req_uni = urllib.request.Request(
+                            f"{base_url}/api/family?treeId={mendoza_id}",
+                            headers={"Cookie": _auth_cookie("lucia.alvarez@gmail.com")},
+                        )
+                        urllib.request.urlopen(req_uni, timeout=5)
+                    self.assertEqual(ctx_unilat.exception.code, 403)
+                    ctx_unilat.exception.close()
+
+                    # Cuando la dueña de Mendoza vincula su árbol hacia default, Lucía obtiene lectura cruzada Solo Lectura
+                    mendoza_founder_id = f"fundador-{mendoza_id}"
+                    post_json(
+                        "/api/family/link-tree",
+                        {
+                            "treeId": mendoza_id,
+                            "memberId": mendoza_founder_id,
+                            "targetTreeId": "default",
+                            "relationNote": "Familia Álvarez – Conti",
+                        },
+                        cookie_email="carolina.mendoza@gmail.com",
+                    )
+
+                    req_cross = urllib.request.Request(
+                        f"{base_url}/api/family?treeId={mendoza_id}",
+                        headers={"Cookie": _auth_cookie("lucia.alvarez@gmail.com")},
+                    )
+                    with urllib.request.urlopen(req_cross, timeout=5) as resp_cross:
                         cross_data = json.loads(resp_cross.read().decode())
                     self.assertTrue(cross_data["metadata"]["crossTreeReadOnly"])
                     self.assertEqual(cross_data["metadata"]["familyName"], "Familia Mendoza")
@@ -872,16 +992,205 @@ class FamilyTreeServerTests(unittest.TestCase):
                     with self.assertRaises(urllib.error.HTTPError) as ctx_ro_edit:
                         post_json(
                             "/api/family/tidy",
-                            {"treeId": mendoza_id, "userEmail": "martin.alvarez@gmail.com"},
+                            {"treeId": mendoza_id},
+                            cookie_email="martin.alvarez@gmail.com",
                         )
                     self.assertEqual(ctx_ro_edit.exception.code, 403)
                     ctx_ro_edit.exception.close()
 
                     # Path traversal en treeId rechazado con 400
                     with self.assertRaises(urllib.error.HTTPError) as ctx_bad_tid:
-                        urllib.request.urlopen(f"{base_url}/api/family?treeId=../etc", timeout=5)
+                        req_bad_tid = urllib.request.Request(
+                            f"{base_url}/api/family?treeId=../etc",
+                            headers={"Cookie": _auth_cookie("martin.alvarez@gmail.com")},
+                        )
+                        urllib.request.urlopen(req_bad_tid, timeout=5)
                     self.assertEqual(ctx_bad_tid.exception.code, 400)
                     ctx_bad_tid.exception.close()
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+
+    def test_security_hardening_audit_fixes(self):
+        """Auditoría Ponytail + S1/S2: uploads cerrados, CSRF, anti-borrado de medios, TTS, SVG XSS, ZIP bomb, PIN 30d/rate-limit y Ollama fail-fast."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            tmp_state = tmp_path / "familia_estado.json"
+            tmp_uploads = tmp_path / "uploads"
+            (tmp_uploads / "drive_cartas").mkdir(parents=True, exist_ok=True)
+            (tmp_uploads / "drive_cartas" / "nota.txt").write_text("secreto familiar", encoding="utf-8")
+            (tmp_uploads / "_papelera").mkdir(parents=True, exist_ok=True)
+            (tmp_uploads / "_papelera" / "borrado.txt").write_text("basura privada", encoding="utf-8")
+
+            with mock.patch.object(server, "STATE_FILE", tmp_state), mock.patch.object(
+                server, "UPLOADS_DIR", tmp_uploads
+            ), mock.patch.object(server, "PUBLIC_DIR", tmp_path):
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FamilyTreeHandler)
+                port = httpd.server_address[1]
+                th = threading.Thread(target=httpd.serve_forever, daemon=True)
+                th.start()
+                base_url = f"http://127.0.0.1:{port}"
+                owner_hdr = {"Cookie": _auth_cookie("martin.alvarez@gmail.com")}
+
+                try:
+                    # 1. Cookie adulterada -> 401; sin sesión en comments/uploads/tts -> 401
+                    for ep in ("/api/family/comments", "/uploads/drive_cartas/nota.txt", "/api/tts?text=hola"):
+                        with self.assertRaises(urllib.error.HTTPError) as ctx_u:
+                            urllib.request.urlopen(f"{base_url}{ep}", timeout=5)
+                        self.assertEqual(ctx_u.exception.code, 401)
+                        ctx_u.exception.close()
+
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_tamper:
+                        req_t = urllib.request.Request(
+                            f"{base_url}/api/family",
+                            headers={"Cookie": "__session=ZmFrZQ." + ("0" * 64)},
+                        )
+                        urllib.request.urlopen(req_t, timeout=5)
+                    self.assertEqual(ctx_tamper.exception.code, 401)
+                    ctx_tamper.exception.close()
+
+                    # 2. Listado de directorios y _papelera/ bloqueados con 404 incluso con sesión
+                    for blocked in ("/uploads/drive_cartas/", "/uploads/_papelera/borrado.txt"):
+                        with self.assertRaises(urllib.error.HTTPError) as ctx_404:
+                            req_b = urllib.request.Request(f"{base_url}{blocked}", headers=owner_hdr)
+                            urllib.request.urlopen(req_b, timeout=5)
+                        self.assertEqual(ctx_404.exception.code, 404)
+                        ctx_404.exception.close()
+
+                    # Archivo válido en uploads con sesión -> 200 y cabeceras de seguridad
+                    req_ok_up = urllib.request.Request(f"{base_url}/uploads/drive_cartas/nota.txt", headers=owner_hdr)
+                    with urllib.request.urlopen(req_ok_up, timeout=5) as r_up:
+                        self.assertEqual(r_up.status, 200)
+                        self.assertEqual(r_up.read().decode(), "secreto familiar")
+                        self.assertEqual(r_up.headers.get("X-Content-Type-Options"), "nosniff")
+                        self.assertEqual(r_up.headers.get("X-Frame-Options"), "DENY")
+
+                    # 3. Sin código fijo EDITOR-2026 en codes iniciales
+                    req_codes = urllib.request.Request(f"{base_url}/api/family/access-codes", headers=owner_hdr)
+                    codes_res = json.loads(urllib.request.urlopen(req_codes, timeout=5).read().decode())
+                    self.assertFalse(any(c.get("code") == "EDITOR-2026" for c in codes_res["accessCodes"]))
+
+                    # 4. TTS con speed inválido devuelve 400 JSON sin cortar la conexión
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_tts:
+                        req_tts = urllib.request.Request(f"{base_url}/api/tts?text=hola&speed=abc", headers=owner_hdr)
+                        urllib.request.urlopen(req_tts, timeout=5)
+                    self.assertEqual(ctx_tts.exception.code, 400)
+                    ctx_tts.exception.close()
+
+                    # 5. CSRF Origin check rechaza origen externo (403) y acepta Host coincidente
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_csrf:
+                        req_csrf = urllib.request.Request(
+                            f"{base_url}/api/family/tidy",
+                            data=b"{}",
+                            headers={"Content-Type": "application/json", "Origin": "https://evil.example", **owner_hdr},
+                            method="POST",
+                        )
+                        urllib.request.urlopen(req_csrf, timeout=5)
+                    self.assertEqual(ctx_csrf.exception.code, 403)
+                    ctx_csrf.exception.close()
+
+                    # 6. Editar miembro enviando photos=[] / letters=[] NO borra medios existentes; + SVG XSS escape
+                    req_fam = urllib.request.Request(f"{base_url}/api/family", headers=owner_hdr)
+                    fam_data = json.loads(urllib.request.urlopen(req_fam, timeout=5).read().decode())
+                    target_m = copy.deepcopy(next(m for m in fam_data["members"] if m.get("photos")))
+                    orig_photos_len = len(target_m["photos"])
+                    target_m["name"] = 'Héctor <script>alert(1)</script> Álvarez'
+                    target_m["photos"] = []
+                    target_m["letters"] = []
+                    req_save_m = urllib.request.Request(
+                        f"{base_url}/api/family/member",
+                        data=json.dumps({"member": target_m}).encode(),
+                        headers={"Content-Type": "application/json", **owner_hdr},
+                        method="POST",
+                    )
+                    save_m_res = json.loads(urllib.request.urlopen(req_save_m, timeout=5).read().decode())
+                    self.assertEqual(len(save_m_res["member"]["photos"]), orig_photos_len)
+
+                    photo_demo = next(p for p in save_m_res["member"]["photos"] if not p.get("imageUrl"))
+                    req_svg = urllib.request.Request(
+                        f"{base_url}/api/family/photo-download?memberId={target_m['id']}&photoId={photo_demo['id']}",
+                        headers=owner_hdr,
+                    )
+                    svg_text = urllib.request.urlopen(req_svg, timeout=5).read().decode()
+                    self.assertNotIn("<script>", svg_text)
+                    self.assertIn("&lt;script&gt;", svg_text)
+
+                    # 7. ZIP bomb en DOCX rechazado
+                    fake_big_zip = io.BytesIO()
+                    with zipfile.ZipFile(fake_big_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                        zf.writestr("word/document.xml", b"A" * (11 * 1024 * 1024))
+                    bomb_du = "data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64," + base64.b64encode(
+                        fake_big_zip.getvalue()
+                    ).decode()
+                    bomb_res = server.extract_document_text(bomb_du, "bomb.docx")
+                    self.assertFalse(bomb_res["ok"])
+
+                    # 8. Vencimiento PIN máx 30 días + rechazo tras vencer + rate limit (6º intento -> 429)
+                    req_pin_90 = urllib.request.Request(
+                        f"{base_url}/api/family/access-codes",
+                        data=json.dumps({"action": "create", "code": "PIN-VENCE", "label": "Exp", "days": 90}).encode(),
+                        headers={"Content-Type": "application/json", **owner_hdr},
+                        method="POST",
+                    )
+                    p90_res = json.loads(urllib.request.urlopen(req_pin_90, timeout=5).read().decode())
+                    p90_obj = next(c for c in p90_res["accessCodes"] if c["code"] == "PIN-VENCE")
+                    self.assertEqual(p90_obj["durationDays"], 30)
+
+                    # Forzar vencimiento en archivo de estado y comprobar rechazo tanto en login como con cookie vieja
+                    st = json.loads(tmp_state.read_text(encoding="utf-8"))
+                    for c in st["metadata"]["accessCodes"]:
+                        if c["code"] == "PIN-VENCE":
+                            c["expiresAt"] = "2020-01-01 00:00"
+                    tmp_state.write_text(json.dumps(st), encoding="utf-8")
+
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_exp_login:
+                        req_el = urllib.request.Request(
+                            f"{base_url}/api/family/auth-code",
+                            data=json.dumps({"code": "PIN-VENCE"}).encode(),
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        urllib.request.urlopen(req_el, timeout=5)
+                    self.assertEqual(ctx_exp_login.exception.code, 401)
+                    ctx_exp_login.exception.close()
+
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_exp_ck:
+                        req_ec = urllib.request.Request(
+                            f"{base_url}/api/family",
+                            headers={"Cookie": _auth_cookie("codigo:pin-vence")},
+                        )
+                        urllib.request.urlopen(req_ec, timeout=5)
+                    self.assertEqual(ctx_exp_ck.exception.code, 403)
+                    ctx_exp_ck.exception.close()
+
+                    # Rate limit: ya hubo 1 fallo arriba ("PIN-VENCE"), tras 4 más el 6º devuelve 429
+                    for idx in range(4):
+                        with self.assertRaises(urllib.error.HTTPError) as ctx_rl:
+                            req_rl = urllib.request.Request(
+                                f"{base_url}/api/family/auth-code",
+                                data=json.dumps({"code": f"MALO-{idx}"}).encode(),
+                                headers={"Content-Type": "application/json"},
+                                method="POST",
+                            )
+                            urllib.request.urlopen(req_rl, timeout=5)
+                        self.assertEqual(ctx_rl.exception.code, 401)
+                        ctx_rl.exception.close()
+
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_429:
+                        req_rl6 = urllib.request.Request(
+                            f"{base_url}/api/family/auth-code",
+                            data=json.dumps({"code": "MALO-FINAL"}).encode(),
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        urllib.request.urlopen(req_rl6, timeout=5)
+                    self.assertEqual(ctx_429.exception.code, 429)
+                    ctx_429.exception.close()
+
+                    # 9. Ollama fail-fast cuando servidor remoto no responde
+                    with mock.patch.object(server, "_is_ollama_reachable", return_value=False):
+                        res_ff = server._ocr_via_ollama("AA==")
+                        self.assertFalse(res_ff["ok"])
                 finally:
                     httpd.shutdown()
                     httpd.server_close()

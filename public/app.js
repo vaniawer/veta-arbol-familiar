@@ -20,7 +20,10 @@ const state = {
   selectedMemberId: null,
   activeFilter: "all",
   viewMode: "canvas",
-  currentUserEmail: "martin.alvarez@gmail.com",
+  authenticated: false,
+  demoLoginEnabled: true,
+  demoUsers: [],
+  currentUserEmail: "",
 
   // Estado de cámara del lienzo interactivo
   panX: 60,
@@ -152,9 +155,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   const urlTree = new URLSearchParams(window.location.search).get("tree");
   if (urlTree) state.currentTreeId = urlTree.trim().toLowerCase();
 
-  await fetchFamilyTree();
-  await fetchTreesList();
   await checkUrlInviteCode();
+  await initSessionAndLoadTree();
   updateRoleUI();
   updateTouchModeUI();
   fitTreeToScreen(false);
@@ -205,16 +207,20 @@ function getMemberVoiceConfig(member) {
 async function apiPost(path, payload = {}, opts = {}) {
   try {
     const base = {
-      ...(payload.userEmail === undefined ? { userEmail: state.currentUserEmail } : {}),
       ...(payload.treeId === undefined ? { treeId: state.currentTreeId || "default" } : {}),
       ...payload
     };
     const res = await fetch(path, {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(base)
     });
     const json = await res.json().catch(() => ({ ok: false, error: "Respuesta inválida del servidor." }));
+    if (res.status === 401) {
+      state.authenticated = false;
+      document.getElementById("auth-modal")?.classList.remove("hidden");
+    }
     if (!res.ok || json.ok === false) {
       const msg = json.error || `Error HTTP ${res.status}`;
       if (opts.silent !== true) showToast(`⚠️ ${msg}`);
@@ -465,7 +471,7 @@ function updateRoleUI() {
   if (editorQuickIcons) editorQuickIcons.classList.toggle("hidden", !canEdit);
   // Punto 7: Bloquear acceso de Lectores a "Administración y Seguridad" incluso en modo local
   if (adminSecuritySection) adminSecuritySection.classList.toggle("hidden", !canEdit);
-  if (quickSwitchWrap) quickSwitchWrap.classList.toggle("hidden", !canEdit);
+  if (quickSwitchWrap) quickSwitchWrap.classList.toggle("hidden", !(canEdit && state.demoLoginEnabled));
   if (drawerEditBox) drawerEditBox.classList.toggle("hidden", !canEdit);
   if (touchModeBtn) touchModeBtn.classList.toggle("hidden", !canEdit);
 
@@ -495,6 +501,22 @@ function updateRoleUI() {
 function renderAuthSelectOptions() {
   const select = document.getElementById("auth-email-select");
   if (!select) return;
+  if (Array.isArray(state.demoUsers) && state.demoUsers.length > 0) {
+    const roleIcon = (r) => (r === "Propietario" ? "👑" : r === "Co-editor" ? "✍️" : "👁️");
+    let html = state.demoUsers
+      .map(
+        (u) =>
+          `<option value="${escapeHTML(u.email)}">${roleIcon(u.role)} ${escapeHTML(u.email)} (${escapeHTML(u.role)})</option>`
+      )
+      .join("");
+    html += `<option value="desconocido@gmail.com">⛔ desconocido@gmail.com (No autorizado)</option>`;
+    select.innerHTML = html;
+    if (state.demoUsers.some((u) => u.email === state.currentUserEmail)) {
+      select.value = state.currentUserEmail;
+    }
+    return;
+  }
+
   const meta = getMetadata();
   const owner = meta.ownerEmail;
   const coEditors = meta.coEditors || [];
@@ -502,12 +524,12 @@ function renderAuthSelectOptions() {
     (e) => e.toLowerCase() !== owner.toLowerCase() && !coEditors.some((c) => c.toLowerCase() === e.toLowerCase())
   );
 
-  let html = `<option value="${owner}">👑 ${owner} (Propietario)</option>`;
+  let html = `<option value="${escapeHTML(owner)}">👑 ${escapeHTML(owner)} (Propietario)</option>`;
   coEditors.forEach((ce) => {
-    html += `<option value="${ce}">✍️ ${ce} (Co-editor)</option>`;
+    html += `<option value="${escapeHTML(ce)}">✍️ ${escapeHTML(ce)} (Co-editor)</option>`;
   });
   viewers.forEach((vw) => {
-    html += `<option value="${vw}">👁️ ${vw} (Solo Lectura)</option>`;
+    html += `<option value="${escapeHTML(vw)}">👁️ ${escapeHTML(vw)} (Solo Lectura)</option>`;
   });
   html += `<option value="desconocido@gmail.com">⛔ desconocido@gmail.com (No autorizado)</option>`;
   select.innerHTML = html;
@@ -519,16 +541,24 @@ function renderAuthSelectOptions() {
 function renderSidebarRoleSwitcher() {
   const sidebarSwitcher = document.getElementById("sidebar-role-switcher");
   if (!sidebarSwitcher) return;
+  if (!state.demoLoginEnabled) {
+    sidebarSwitcher.innerHTML = "";
+    return;
+  }
   const meta = getMetadata();
   const allUsers = Array.from(new Set([meta.ownerEmail, ...(meta.coEditors || []), ...(meta.allowedEmails || [])]));
   sidebarSwitcher.innerHTML = allUsers
-    .map((u) => `<option value="${u}" ${u === state.currentUserEmail ? "selected" : ""}>${getUserRoleLabel(u)} · ${u}</option>`)
+    .map(
+      (u) =>
+        `<option value="${escapeHTML(u)}" ${u === state.currentUserEmail ? "selected" : ""}>${escapeHTML(getUserRoleLabel(u))} · ${escapeHTML(u)}</option>`
+    )
     .join("");
 }
 
 async function fetchTreesList() {
+  if (!state.authenticated) return;
   try {
-    const res = await fetch(`/api/trees?userEmail=${encodeURIComponent(state.currentUserEmail || "")}`);
+    const res = await fetch("/api/trees", { credentials: "same-origin" });
     const json = await res.json();
     if (json.ok && Array.isArray(json.trees)) {
       state.availableTrees = json.trees;
@@ -618,10 +648,16 @@ async function switchToTree(targetTreeId, targetMemberId = "", savePrevious = tr
 async function fetchFamilyTree(presetFocusId = null) {
   try {
     const res = await fetch(
-      `/api/family?treeId=${encodeURIComponent(state.currentTreeId || "default")}&userEmail=${encodeURIComponent(state.currentUserEmail || "")}`
+      `/api/family?treeId=${encodeURIComponent(state.currentTreeId || "default")}`,
+      { credentials: "same-origin" }
     );
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        state.authenticated = false;
+        document.getElementById("auth-modal")?.classList.remove("hidden");
+        return;
+      }
       if (res.status === 403 && errJson.error) {
         showToast(`⛔ ${errJson.error}`);
         return;
@@ -643,17 +679,7 @@ async function fetchFamilyTree(presetFocusId = null) {
     updateTreeBrandBanner();
     renderAll();
   } catch (err) {
-    if (window.FALLBACK_FAMILY_DATA && state.currentTreeId === "default") {
-      state.familyData = JSON.parse(JSON.stringify(window.FALLBACK_FAMILY_DATA));
-      state.members = state.familyData.members || [];
-      state.pendingApprovals = state.familyData.pendingApprovals || [];
-      state.historyLog = state.familyData.historyLog || [];
-      ensurePositiveCanvasCoordinates();
-      updateTreeBrandBanner();
-      renderAll();
-    } else {
-      showToast("Cargando árbol desde caché local...");
-    }
+    showToast("⚠️ No se pudo cargar el árbol familiar desde el servidor.");
   }
 }
 
@@ -1346,13 +1372,7 @@ async function saveNodePositions() {
   state.members.forEach((m) => {
     positions[m.id] = { x: m.x, y: m.y };
   });
-  try {
-    await fetch("/api/family/positions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ positions, userEmail: state.currentUserEmail })
-    });
-  } catch (_) {}
+  await apiPost("/api/family/positions", { positions }, { silent: true });
 }
 
 function fitTreeToScreen(smooth = true) {
@@ -2429,9 +2449,9 @@ function setupPhotoLightbox() {
       return;
     }
     const { memberId, photoId } = state.lightbox;
-    const url = `/api/family/photo-download?treeId=${encodeURIComponent(state.currentTreeId || "default")}&memberId=${encodeURIComponent(memberId)}&photoId=${encodeURIComponent(photoId)}&userEmail=${encodeURIComponent(state.currentUserEmail)}`;
+    const url = `/api/family/photo-download?treeId=${encodeURIComponent(state.currentTreeId || "default")}&memberId=${encodeURIComponent(memberId)}&photoId=${encodeURIComponent(photoId)}`;
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { credentials: "same-origin" });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         showToast(`⚠️ ${err.error || "No se pudo descargar la fotografía."}`);
@@ -2849,7 +2869,6 @@ function setupMultiTreeUI() {
 
     const json = await apiPost("/api/trees", {
       name: document.getElementById("new-tree-name").value.trim(),
-      ownerEmail: state.currentUserEmail,
       founderName: document.getElementById("new-tree-founder-name").value.trim(),
       founderBirthYear: birthInput.value.trim(),
       founderRole: document.getElementById("new-tree-founder-role").value.trim() || "Fundador/a"
@@ -2898,6 +2917,82 @@ function closeSidebarMenu() {
   document.getElementById("sidebar-backdrop")?.classList.add("hidden");
 }
 
+async function initSessionAndLoadTree() {
+  try {
+    const res = await fetch(
+      `/api/session/me?treeId=${encodeURIComponent(state.currentTreeId || "default")}`,
+      { credentials: "same-origin" }
+    );
+    const json = await res.json();
+    state.demoLoginEnabled = Boolean(json.demoLoginEnabled);
+    state.demoUsers = Array.isArray(json.demoUsers) ? json.demoUsers : [];
+
+    const authTitle = document.querySelector("#auth-modal h1");
+    if (authTitle && json.familyName) authTitle.textContent = json.familyName;
+
+    const tabGoogle = document.getElementById("btn-auth-tab-google");
+    const tabCode = document.getElementById("btn-auth-tab-code");
+    const panelGoogle = document.getElementById("auth-panel-google");
+    const panelCode = document.getElementById("auth-panel-code");
+    if (!state.demoLoginEnabled) {
+      tabGoogle?.classList.add("hidden");
+      panelGoogle?.classList.add("hidden");
+      panelCode?.classList.remove("hidden");
+      if (tabCode) tabCode.className = "flex-1 py-1.5 px-2 rounded-md text-xs font-bold bg-white shadow-sm text-stone-800 border border-stone-200";
+    } else {
+      tabGoogle?.classList.remove("hidden");
+    }
+
+    const btnLogout = document.getElementById("btn-logout-session");
+    if (json.authenticated) {
+      state.authenticated = true;
+      state.currentUserEmail = json.userEmail;
+      state.currentDisplayName = json.displayName || "";
+      state.currentAccessRole = json.role || null;
+      document.getElementById("auth-modal")?.classList.add("hidden");
+      btnLogout?.classList.remove("hidden");
+      await fetchFamilyTree();
+      await fetchTreesList();
+    } else {
+      state.authenticated = false;
+      state.currentUserEmail = "";
+      state.currentDisplayName = "";
+      state.currentAccessRole = null;
+      btnLogout?.classList.add("hidden");
+      renderAuthSelectOptions();
+      document.getElementById("auth-modal")?.classList.remove("hidden");
+    }
+  } catch (_) {
+    renderAuthSelectOptions();
+  }
+}
+
+async function switchDemoAccount(email) {
+  try {
+    const res = await fetch("/api/session/demo", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, treeId: state.currentTreeId || "default" })
+    });
+    const json = await res.json().catch(() => ({ ok: false }));
+    if (!res.ok || !json.ok) {
+      return { ok: false, error: json.error || "Esta cuenta no figura en la Lista Blanca familiar." };
+    }
+    state.authenticated = true;
+    state.currentUserEmail = json.userEmail;
+    state.currentDisplayName = "";
+    state.currentAccessRole = json.role || null;
+    document.getElementById("btn-logout-session")?.classList.remove("hidden");
+    await fetchFamilyTree();
+    await fetchTreesList();
+    updateRoleUI();
+    return { ok: true, userEmail: json.userEmail, role: json.role };
+  } catch (_) {
+    return { ok: false, error: "Sin conexión con el servidor." };
+  }
+}
+
 async function checkUrlInviteCode() {
   const params = new URLSearchParams(window.location.search);
   const codeParam = (params.get("codigo") || "").trim().toUpperCase();
@@ -2905,15 +3000,18 @@ async function checkUrlInviteCode() {
   try {
     const res = await fetch("/api/family/auth-code", {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: codeParam, name: "Familiar Invitado" })
+      body: JSON.stringify({ code: codeParam, name: "Familiar Invitado", treeId: state.currentTreeId || "default" })
     });
     const json = await res.json();
     if (json.ok) {
+      state.authenticated = true;
       state.currentUserEmail = json.sessionId;
       state.currentDisplayName = json.displayName;
       state.currentAccessRole = json.role;
       document.getElementById("auth-modal")?.classList.add("hidden");
+      document.getElementById("btn-logout-session")?.classList.remove("hidden");
       showToast(`🔑 Ingresaste con código ${codeParam} (${json.role})`);
     }
   } catch (_) {}
@@ -2926,6 +3024,7 @@ function setupAuthEvents() {
   const errorBox = document.getElementById("auth-error");
   const userChip = document.getElementById("user-chip");
   const btnOpenAuth = document.getElementById("btn-open-auth-modal");
+  const btnLogout = document.getElementById("btn-logout-session");
   const sidebarSwitcher = document.getElementById("sidebar-role-switcher");
 
   // Pestañas Google vs Código PIN (Punto 8)
@@ -2961,63 +3060,72 @@ function setupAuthEvents() {
       return;
     }
 
-    let ok = false;
-    let role = "Lector";
-    let sessionId = `codigo:${code}`;
     try {
       const res = await fetch("/api/family/auth-code", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, name })
+        body: JSON.stringify({ code, name, treeId: state.currentTreeId || "default" })
       });
       const json = await res.json();
       if (json.ok) {
-        ok = true;
-        role = json.role;
-        sessionId = json.sessionId;
+        codeErr?.classList.add("hidden");
+        state.authenticated = true;
+        state.currentUserEmail = json.sessionId;
+        state.currentDisplayName = json.displayName || name;
+        state.currentAccessRole = json.role;
+        btnLogout?.classList.remove("hidden");
+        modal.classList.add("hidden");
+        await fetchFamilyTree();
+        await fetchTreesList();
+        updateRoleUI();
+        fitTreeToScreen(false);
+        showToast(`🔓 Bienvenido/a ${name} (${json.role})`);
       } else if (codeErr) {
         codeErr.textContent = `⚠️ ${json.error || "Código inválido"}`;
         codeErr.classList.remove("hidden");
       }
     } catch (_) {
-      const codes = getMetadata().accessCodes || [];
-      const found = codes.find((c) => (c.code || "").toUpperCase() === code);
-      if (found) {
-        ok = true;
-        role = found.role || "Lector";
-      } else if (codeErr) {
-        codeErr.textContent = "⚠️ Código familiar inválido.";
+      if (codeErr) {
+        codeErr.textContent = "⚠️ No se pudo conectar con el servidor para verificar el código.";
         codeErr.classList.remove("hidden");
       }
     }
-
-    if (ok) {
-      codeErr?.classList.add("hidden");
-      state.currentUserEmail = sessionId;
-      state.currentDisplayName = name;
-      state.currentAccessRole = role;
-      updateRoleUI();
-      modal.classList.add("hidden");
-      showToast(`🔓 Bienvenido/a ${name} (${role})`);
-    }
   });
 
-  btnLogin?.addEventListener("click", () => {
+  btnLogin?.addEventListener("click", async () => {
     const email = select.value;
-    const meta = getMetadata();
-    const allowed = (meta.allowedEmails || []).map((e) => e.toLowerCase());
-
-    if (email === "desconocido@gmail.com" || (allowed.length && !allowed.includes(email.toLowerCase()))) {
-      errorBox.classList.remove("hidden");
+    const res = await switchDemoAccount(email);
+    if (!res.ok) {
+      if (errorBox) {
+        errorBox.textContent = `⚠️ ${res.error}`;
+        errorBox.classList.remove("hidden");
+      }
       return;
     }
-    errorBox.classList.add("hidden");
-    state.currentUserEmail = email;
+    errorBox?.classList.add("hidden");
+    modal.classList.add("hidden");
+    fitTreeToScreen(false);
+    showToast(`Sesión: ${res.userEmail} (${getUserRoleLabel(res.userEmail)})`);
+  });
+
+  btnLogout?.addEventListener("click", async () => {
+    try {
+      await fetch("/api/session/logout", { method: "POST", credentials: "same-origin" });
+    } catch (_) {}
+    state.authenticated = false;
+    state.currentUserEmail = "";
     state.currentDisplayName = "";
     state.currentAccessRole = null;
-    updateRoleUI();
-    modal.classList.add("hidden");
-    showToast(`Sesión: ${email} (${getUserRoleLabel(email)})`);
+    state.familyData = null;
+    state.members = [];
+    state.pendingApprovals = [];
+    state.historyLog = [];
+    state.readerComments = [];
+    btnLogout.classList.add("hidden");
+    renderAll();
+    renderAuthSelectOptions();
+    showToast("🚪 Sesión cerrada");
   });
 
   userChip?.addEventListener("click", () => {
@@ -3032,11 +3140,12 @@ function setupAuthEvents() {
     modal.classList.remove("hidden");
   });
 
-  sidebarSwitcher?.addEventListener("change", () => {
-    state.currentUserEmail = sidebarSwitcher.value;
-    state.currentDisplayName = "";
-    state.currentAccessRole = null;
-    updateRoleUI();
+  sidebarSwitcher?.addEventListener("change", async () => {
+    const res = await switchDemoAccount(sidebarSwitcher.value);
+    if (!res.ok) {
+      showToast(`⚠️ ${res.error}`);
+      return;
+    }
     if (state.selectedMemberId) openMemberDrawer(state.selectedMemberId);
     showToast(`Rol cambiado a ${getUserRoleLabel(state.currentUserEmail)}`);
   });
@@ -3200,7 +3309,8 @@ function setupPermissionsModal() {
     closeSidebarMenu();
     try {
       const res = await fetch(
-        `/api/family/access-codes?treeId=${encodeURIComponent(state.currentTreeId || "default")}&userEmail=${encodeURIComponent(state.currentUserEmail)}`
+        `/api/family/access-codes?treeId=${encodeURIComponent(state.currentTreeId || "default")}`,
+        { credentials: "same-origin" }
       );
       const json = await res.json();
       if (json.ok && Array.isArray(json.accessCodes)) {
@@ -3218,21 +3328,25 @@ function setupPermissionsModal() {
     const label = document.getElementById("input-new-code-label").value.trim();
     const code = document.getElementById("input-new-code-pin").value.trim().toUpperCase();
     const role = document.getElementById("input-new-code-role").value;
+    const days = Number(document.getElementById("input-new-code-days")?.value || 30);
 
-    const json = await apiPost("/api/family/access-codes", { action: "create", code, label, role });
+    const json = await apiPost("/api/family/access-codes", { action: "create", code, label, role, days });
     if (!json.ok) return;
     getMetadata().accessCodes = json.accessCodes;
     if (json.historyLog) state.historyLog = json.historyLog;
     formAccessCode.reset();
     renderPermissionsModalContent();
-    showToast(`🔑 Código ${code} creado`);
+    showToast(`🔑 Código ${code} creado (vigencia ${days} días)`);
   });
 
   btnClose?.addEventListener("click", () => modal.classList.add("hidden"));
 
-  quickSwitcher?.addEventListener("change", () => {
-    state.currentUserEmail = quickSwitcher.value;
-    updateRoleUI();
+  quickSwitcher?.addEventListener("change", async () => {
+    const res = await switchDemoAccount(quickSwitcher.value);
+    if (!res.ok) {
+      showToast(`⚠️ ${res.error}`);
+      return;
+    }
     renderPermissionsModalContent();
     if (state.selectedMemberId) openMemberDrawer(state.selectedMemberId);
     showToast(`Vista: ${state.currentUserEmail} (${getUserRoleLabel(state.currentUserEmail)})`);
@@ -3291,10 +3405,17 @@ function renderPermissionsModalContent() {
   document.getElementById("perm-owner-email").textContent = meta.ownerEmail;
 
   const switcher = document.getElementById("quick-role-switcher");
-  const allUsers = Array.from(new Set([meta.ownerEmail, ...(meta.coEditors || []), ...(meta.allowedEmails || [])]));
-  switcher.innerHTML = allUsers
-    .map((u) => `<option value="${u}" ${u === state.currentUserEmail ? "selected" : ""}>${getUserRoleLabel(u)} · ${u}</option>`)
-    .join("");
+  const switchBox = switcher?.closest(".perm-switch-box");
+  if (switchBox) switchBox.classList.toggle("hidden", !state.demoLoginEnabled);
+  if (switcher && state.demoLoginEnabled) {
+    const allUsers = Array.from(new Set([meta.ownerEmail, ...(meta.coEditors || []), ...(meta.allowedEmails || [])]));
+    switcher.innerHTML = allUsers
+      .map(
+        (u) =>
+          `<option value="${escapeHTML(u)}" ${u === state.currentUserEmail ? "selected" : ""}>${escapeHTML(getUserRoleLabel(u))} · ${escapeHTML(u)}</option>`
+      )
+      .join("");
+  }
 
   const formCoEditor = document.getElementById("form-add-coeditor");
   const formViewer = document.getElementById("form-add-viewer");
@@ -3456,6 +3577,7 @@ function renderPermissionsModalContent() {
           <div class="perm-item">
             <div class="perm-email-cell">
               🔑 <strong>${escapeHTML(c.code)}</strong> · <span class="text-xs text-stone-600">${escapeHTML(c.label)} (${escapeHTML(c.role)})</span>
+              ${c.expiresAt ? `<div class="text-[11px] text-amber-800 mt-0.5">⏳ Vence: ${escapeHTML(c.expiresAt)}</div>` : ""}
             </div>
             <div class="perm-icon-actions">
               <button class="perm-icon-btn" title="Copiar enlace directo para WhatsApp" data-copy-code="${escapeHTML(c.code)}">📋</button>
@@ -3493,7 +3615,6 @@ function renderPermissionsModalContent() {
 async function syncPermissionsWithServer(actionDesc = "Actualizó permisos del lienzo") {
   const meta = getMetadata();
   const payload = {
-    requesterEmail: state.currentUserEmail,
     allowedEmails: meta.allowedEmails,
     actionDesc
   };
@@ -3924,9 +4045,9 @@ async function runHybridOCR(fileDataUrl, onProgress, filename = "", useCloud = f
 
     const res = await fetch("/api/ocr", {
       method: "POST",
+      credentials: "same-origin",
       headers,
       body: JSON.stringify({
-        userEmail: state.currentUserEmail,
         treeId: state.currentTreeId || "default",
         dataUrl: fileDataUrl,
         filename,
@@ -4695,7 +4816,6 @@ function setupCommentsModals() {
 
     const json = await apiPost("/api/family/comments", {
       authorName,
-      authorEmail: state.currentUserEmail,
       memberId,
       category,
       message
