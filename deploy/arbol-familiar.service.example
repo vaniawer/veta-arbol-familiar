@@ -1,0 +1,17 @@
+[Unit]
+Description=Arbol Familiar Interactivo (servidor web local)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=<TU_USUARIO>
+WorkingDirectory=<RUTA_REPO>
+EnvironmentFile=<RUTA_REPO>/.env
+ExecStart=/usr/bin/python3 <RUTA_REPO>/server.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

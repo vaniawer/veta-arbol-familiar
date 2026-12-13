@@ -23,6 +23,8 @@ const state = {
   authenticated: false,
   demoLoginEnabled: true,
   demoUsers: [],
+  googleClientId: "",
+  gisScriptPromise: null,
   currentUserEmail: "",
 
   // Estado de cámara del lienzo interactivo
@@ -379,19 +381,9 @@ function getMetadata() {
   if (!state.familyData) state.familyData = { metadata: {} };
   if (!state.familyData.metadata) state.familyData.metadata = {};
   const meta = state.familyData.metadata;
-  if (!meta.ownerEmail) meta.ownerEmail = "martin.alvarez@gmail.com";
-  if (!Array.isArray(meta.coEditors)) meta.coEditors = ["elena.conti@gmail.com"];
-  if (!Array.isArray(meta.allowedEmails)) {
-    meta.allowedEmails = [
-      "martin.alvarez@gmail.com",
-      "elena.conti@gmail.com",
-      "lucia.alvarez@gmail.com",
-      "roberto.alvarez@gmail.com",
-      "marta.alvarez@gmail.com",
-      "jorge.conti@gmail.com",
-      "invitado.familiar@gmail.com"
-    ];
-  }
+  if (!meta.ownerEmail) meta.ownerEmail = "";
+  if (!Array.isArray(meta.coEditors)) meta.coEditors = [];
+  if (!Array.isArray(meta.allowedEmails)) meta.allowedEmails = [];
   return meta;
 }
 
@@ -3228,6 +3220,104 @@ function closeSidebarMenu() {
   document.getElementById("sidebar-backdrop")?.classList.add("hidden");
 }
 
+function loadGoogleGisScript() {
+  if (window.google?.accounts?.id) return Promise.resolve(true);
+  if (state.gisScriptPromise) return state.gisScriptPromise;
+  state.gisScriptPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => {
+      state.gisScriptPromise = null;
+      reject(new Error("No se pudo cargar Google Identity Services."));
+    };
+    document.head.appendChild(script);
+  });
+  return state.gisScriptPromise;
+}
+
+async function handleGoogleCredentialResponse(response) {
+  const errorBox = document.getElementById("auth-error");
+  const modal = document.getElementById("auth-modal");
+  const credential = response?.credential || "";
+  if (!credential) return;
+  try {
+    const res = await fetch("/api/session/google", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential, treeId: state.currentTreeId || "default" })
+    });
+    const json = await res.json().catch(() => ({ ok: false }));
+    if (!res.ok || !json.ok) {
+      if (errorBox) {
+        errorBox.textContent = `⚠️ ${json.error || "No se pudo validar tu cuenta de Google."}`;
+        errorBox.classList.remove("hidden");
+      }
+      return;
+    }
+    errorBox?.classList.add("hidden");
+    state.authenticated = true;
+    state.currentUserEmail = json.userEmail;
+    state.currentDisplayName = json.displayName || "";
+    state.currentAccessRole = json.role || null;
+    if (json.treeId && json.treeId !== state.currentTreeId) {
+      state.currentTreeId = json.treeId;
+      const url = new URL(window.location.href);
+      url.searchParams.set("tree", json.treeId);
+      window.history.replaceState({}, "", url.toString());
+    }
+    loadCanvasThemeForCurrentUser(json.theme || null);
+    document.getElementById("btn-logout-session")?.classList.remove("hidden");
+    modal?.classList.add("hidden");
+    await fetchFamilyTree();
+    await fetchTreesList();
+    updateRoleUI();
+    fitTreeToScreen(false);
+    showToast(`🌐 Sesión iniciada: ${json.userEmail} (${getUserRoleLabel(json.userEmail)})`);
+  } catch (_) {
+    if (errorBox) {
+      errorBox.textContent = "⚠️ Sin conexión con el servidor al validar Google.";
+      errorBox.classList.remove("hidden");
+    }
+  }
+}
+
+async function mountGoogleSignInButton() {
+  const gisBox = document.getElementById("auth-google-gis-box");
+  const container = document.getElementById("google-signin-btn-container");
+  const statusEl = document.getElementById("google-signin-status");
+  if (!gisBox || !container || !state.googleClientId) {
+    gisBox?.classList.add("hidden");
+    return;
+  }
+  gisBox.classList.remove("hidden");
+  if (statusEl) statusEl.textContent = "Cargando botón seguro de Google...";
+  try {
+    await loadGoogleGisScript();
+    if (!window.google?.accounts?.id) throw new Error("GIS no disponible");
+    window.google.accounts.id.initialize({
+      client_id: state.googleClientId,
+      callback: handleGoogleCredentialResponse
+    });
+    container.innerHTML = "";
+    window.google.accounts.id.renderButton(container, {
+      theme: "outline",
+      size: "large",
+      text: "continue_with",
+      shape: "rectangular",
+      locale: "es"
+    });
+    if (statusEl) statusEl.textContent = "";
+  } catch (_) {
+    if (statusEl) {
+      statusEl.textContent = "Sin conexión con Google. Si ya tenés PIN familiar, usá la pestaña Código / PIN.";
+    }
+  }
+}
+
 async function initSessionAndLoadTree() {
   try {
     const res = await fetch(
@@ -3237,6 +3327,7 @@ async function initSessionAndLoadTree() {
     const json = await res.json();
     state.demoLoginEnabled = Boolean(json.demoLoginEnabled);
     state.demoUsers = Array.isArray(json.demoUsers) ? json.demoUsers : [];
+    state.googleClientId = json.googleClientId || "";
 
     const authTitle = document.querySelector("#auth-modal h1");
     if (authTitle && json.familyName) authTitle.textContent = json.familyName;
@@ -3245,7 +3336,22 @@ async function initSessionAndLoadTree() {
     const tabCode = document.getElementById("btn-auth-tab-code");
     const panelGoogle = document.getElementById("auth-panel-google");
     const panelCode = document.getElementById("auth-panel-code");
-    if (!state.demoLoginEnabled) {
+    const demoBox = document.getElementById("auth-demo-box");
+    const gisBox = document.getElementById("auth-google-gis-box");
+    const hasGoogleMethod = state.demoLoginEnabled || Boolean(state.googleClientId);
+
+    if (state.demoLoginEnabled) {
+      demoBox?.classList.remove("hidden");
+    } else {
+      demoBox?.classList.add("hidden");
+    }
+    if (state.googleClientId) {
+      gisBox?.classList.remove("hidden");
+    } else {
+      gisBox?.classList.add("hidden");
+    }
+
+    if (!hasGoogleMethod) {
       tabGoogle?.classList.add("hidden");
       panelGoogle?.classList.add("hidden");
       panelCode?.classList.remove("hidden");
@@ -3273,6 +3379,7 @@ async function initSessionAndLoadTree() {
       applyCanvasTheme({ mode: "light", customColor: "#f4efe6" });
       btnLogout?.classList.add("hidden");
       renderAuthSelectOptions();
+      if (state.googleClientId) mountGoogleSignInButton();
       document.getElementById("auth-modal")?.classList.remove("hidden");
     }
   } catch (_) {
@@ -3429,6 +3536,7 @@ function setupAuthEvents() {
     try {
       await fetch("/api/session/logout", { method: "POST", credentials: "same-origin" });
     } catch (_) {}
+    window.google?.accounts?.id?.disableAutoSelect?.();
     state.authenticated = false;
     state.currentUserEmail = "";
     state.currentDisplayName = "";
@@ -3442,18 +3550,22 @@ function setupAuthEvents() {
     btnLogout.classList.add("hidden");
     renderAll();
     renderAuthSelectOptions();
+    if (state.googleClientId) mountGoogleSignInButton();
+    modal?.classList.remove("hidden");
     showToast("🚪 Sesión cerrada");
   });
 
   userChip?.addEventListener("click", () => {
     closeSidebarMenu();
     renderAuthSelectOptions();
+    if (state.googleClientId) mountGoogleSignInButton();
     modal.classList.remove("hidden");
   });
 
   btnOpenAuth?.addEventListener("click", () => {
     closeSidebarMenu();
     renderAuthSelectOptions();
+    if (state.googleClientId) mountGoogleSignInButton();
     modal.classList.remove("hidden");
   });
 

@@ -88,6 +88,139 @@ def trust_tailscale_serve():
     return os.environ.get("TRUST_TAILSCALE_SERVE", "0").strip() == "1"
 
 
+def get_google_client_id():
+    return (os.environ.get("GOOGLE_CLIENT_ID") or "").strip()
+
+
+def is_clean_start():
+    return os.environ.get("CLEAN_START", "0").strip() == "1" or bool(
+        (os.environ.get("INITIAL_OWNER_EMAIL") or "").strip()
+    )
+
+
+def default_owner_email():
+    init_owner = (os.environ.get("INITIAL_OWNER_EMAIL") or "").strip().lower()
+    if init_owner:
+        return init_owner
+    return "" if is_clean_start() else "martin.alvarez@gmail.com"
+
+
+def build_clean_initial_data():
+    owner = (os.environ.get("INITIAL_OWNER_EMAIL") or "").strip().lower()
+    if not is_google_user(owner):
+        raise ValueError(
+            "CLEAN_START=1 requiere definir INITIAL_OWNER_EMAIL con un correo de Google válido en .env."
+        )
+    family_name = (os.environ.get("INITIAL_FAMILY_NAME") or "Árbol Familiar").strip()[:80]
+    founder_name = (os.environ.get("INITIAL_FOUNDER_NAME") or "Primer Integrante").strip()[:80]
+    words = founder_name.split()
+    initials = (words[0][0] + words[-1][0]).upper() if len(words) >= 2 else (founder_name[:2].upper() or "PI")
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", family_name).strip("_") or "Arbol_Familiar"
+    return {
+        "metadata": {
+            "treeId": "default",
+            "familyName": family_name,
+            "ownerEmail": owner,
+            "coEditors": [],
+            "allowedEmails": [owner],
+            "driveRootFolder": f"Mi Unidad / Archivo_{slug}",
+            "accessCodes": [],
+            "referenceGeneration": 1,
+        },
+        "members": [
+            {
+                "id": "fundador-default",
+                "name": founder_name,
+                "nickname": words[0] if words else founder_name,
+                "role": "Fundador/a",
+                "generation": 1,
+                "branch": "paterna",
+                "birthYear": "1950",
+                "deathYear": "Presente",
+                "birthPlace": "Argentina",
+                "occupation": "Integrante inicial del árbol",
+                "x": 420,
+                "y": 220,
+                "spouseId": None,
+                "partnerships": [],
+                "parentIds": [],
+                "siblingIds": [],
+                "avatarColor": "#8C4F30",
+                "avatarInitials": initials,
+                "avatarUrl": None,
+                "bioAudioUrl": None,
+                "voiceProfile": {
+                    "pitch": 1.0,
+                    "rate": 0.94,
+                    "espeakVoice": "es-419+m1",
+                    "espeakSpeed": 140,
+                    "espeakPitch": 46,
+                    "label": f"Voz en español de {founder_name}",
+                    "sampleSource": "Síntesis de voz familiar",
+                },
+                "bio": "Podés editar esta ficha inicial con el botón ✏️ o agregar nuevos familiares desde el menú.",
+                "milestones": [],
+                "letters": [],
+                "photos": [],
+                "videos": [],
+            }
+        ],
+        "historyLog": [
+            {
+                "id": f"log-{int(time.time() * 1000)}",
+                "timestamp": now_str(),
+                "actorEmail": owner,
+                "actorRole": "Propietario",
+                "category": "system",
+                "summary": f"Creó el árbol familiar '{family_name}' desde cero",
+                "details": f"Propietario inicial: {owner}",
+            }
+        ],
+        "comments": [],
+        "pendingApprovals": [],
+        "userLayouts": {},
+    }
+
+
+def verify_google_id_token(credential):
+    """Verifica el JWT ID Token emitido por Google Identity Services usando el endpoint tokeninfo."""
+    client_id = get_google_client_id()
+    if not client_id:
+        raise ValueError("GOOGLE_CLIENT_ID no configurado en el servidor.")
+    token = str(credential or "").strip()
+    if not token or len(token) > 8192:
+        raise ValueError("Token de Google inválido o vacío.")
+    url = f"https://oauth2.googleapis.com/tokeninfo?id_token={quote(token, safe='')}"
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise ValueError(f"Google rechazó el token ({exc.code}).") from exc
+    except Exception as exc:
+        raise ValueError(f"No se pudo verificar el token con Google: {exc}") from exc
+
+    if info.get("aud") != client_id:
+        raise ValueError("El token de Google no corresponde a esta aplicación (aud).")
+    if info.get("iss") not in ("https://accounts.google.com", "accounts.google.com"):
+        raise ValueError("Emisor de token inválido.")
+    if str(info.get("email_verified", "")).lower() != "true":
+        raise ValueError("La cuenta de Google no tiene el correo verificado.")
+    try:
+        exp = int(info.get("exp") or 0)
+    except (TypeError, ValueError):
+        exp = 0
+    if exp <= int(time.time()):
+        raise ValueError("El token de Google expiró. Volvé a iniciar sesión.")
+    email = str(info.get("email") or "").strip().lower()
+    if not is_google_user(email):
+        raise ValueError("Correo de Google inválido.")
+    return {
+        "email": email,
+        "name": str(info.get("name") or "").strip()[:80],
+    }
+
+
 def get_session_secret():
     env_sec = (os.environ.get("SESSION_SECRET") or "").strip()
     if env_sec:
@@ -421,8 +554,8 @@ def load_trees_index():
                 0,
                 {
                     "id": "default",
-                    "name": default_meta.get("familyName") or "Familia Álvarez – Conti",
-                    "ownerEmail": default_meta.get("ownerEmail") or "martin.alvarez@gmail.com",
+                    "name": default_meta.get("familyName") or "Árbol Familiar",
+                    "ownerEmail": default_meta.get("ownerEmail") or default_owner_email(),
                     "createdAt": "04/11/2026 18:15",
                 },
             )
@@ -508,6 +641,16 @@ def load_family_data(tree_id="default"):
                 tree_data = json.load(f)
             tree_data.setdefault("metadata", {})["treeId"] = tid
             return ensure_data_defaults(tree_data)
+
+        if is_clean_start():
+            if STATE_FILE.exists():
+                with open(STATE_FILE, "r", encoding="utf-8") as f:
+                    state_data = json.load(f)
+                state_data.setdefault("metadata", {})["treeId"] = "default"
+                return ensure_data_defaults(state_data)
+            clean_data = ensure_data_defaults(build_clean_initial_data())
+            save_family_data(clean_data, "default")
+            return clean_data
 
         with open(DATA_FILE, "r", encoding="utf-8") as f:
             base_data = json.load(f)
@@ -614,7 +757,7 @@ def get_user_role(data, user_email):
     if not user_email or not str(user_email).strip():
         return "No autorizado"
     meta = data.get("metadata", {})
-    owner = (meta.get("ownerEmail") or "martin.alvarez@gmail.com").lower()
+    owner = (meta.get("ownerEmail") or default_owner_email()).lower()
     co_editors = [e.lower() for e in meta.get("coEditors", [])]
     clean = str(user_email).strip().lower()
     if clean == owner:
@@ -722,7 +865,7 @@ def add_history_entry(data, actor_email, category, summary, details="", role_ove
     entry = {
         "id": f"log-{int(time.time() * 1000)}",
         "timestamp": now_str(),
-        "actorEmail": actor_email or "martin.alvarez@gmail.com",
+        "actorEmail": actor_email or default_owner_email(),
         "actorRole": role,
         "category": category,
         "summary": summary,
@@ -2060,7 +2203,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             demo_users = []
             if demo_enabled:
                 meta = data.get("metadata", {})
-                owner = meta.get("ownerEmail") or "martin.alvarez@gmail.com"
+                owner = meta.get("ownerEmail") or default_owner_email()
                 co_editors = meta.get("coEditors", [])
                 allowed = meta.get("allowedEmails", [])
                 seen = set()
@@ -2081,6 +2224,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     "theme": get_user_theme(user_email) if user_email else {"mode": "light", "customColor": "#f4efe6"},
                     "demoLoginEnabled": demo_enabled,
                     "demoUsers": demo_users,
+                    "googleClientId": get_google_client_id(),
                     "familyName": data.get("metadata", {}).get("familyName") or "Árbol Familiar",
                 }
             )
@@ -2312,6 +2456,8 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             parsed = urlparse(self.path)
             if parsed.path == "/api/session/demo":
                 return self._handle_post_session_demo()
+            if parsed.path == "/api/session/google":
+                return self._handle_post_session_google()
             if parsed.path in ("/api/family/auth-code", "/api/session/code"):
                 return self._handle_post_auth_code()
             if parsed.path == "/api/session/logout":
@@ -2369,6 +2515,68 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         token = make_session_token(email)
         return self._send_json(
             {"ok": True, "userEmail": email, "role": role, "theme": get_user_theme(email)},
+            extra_headers=self._session_cookie_headers(token),
+        )
+
+    def _handle_post_session_google(self):
+        if not get_google_client_id():
+            return self._send_json(
+                {"ok": False, "error": "Google Sign-In no está configurado en este servidor."},
+                503,
+            )
+        body = self._read_body_json()
+        credential = (body.get("credential") or "").strip()
+        if not credential:
+            return self._send_json({"ok": False, "error": "Falta credencial de Google."}, 400)
+        try:
+            g_info = verify_google_id_token(credential)
+        except ValueError as exc:
+            return self._send_json({"ok": False, "error": str(exc)}, 401)
+
+        email = g_info["email"]
+        display_name = g_info["name"]
+        req_tree_id = self._req_tree_id(body=body)
+        with DATA_LOCK:
+            try:
+                active_tree_id = req_tree_id
+                data = load_family_data(active_tree_id)
+            except FileNotFoundError:
+                active_tree_id = "default"
+                data = load_family_data("default")
+
+            allowed, is_cross = self._check_tree_read_access(data, active_tree_id, email)
+            if allowed:
+                role = "Lector" if is_cross else get_user_role(data, email)
+            else:
+                all_trees, _ = _get_cached_trees_and_uploads()
+                found_tid = None
+                found_role = None
+                for tid, tdata in all_trees.items():
+                    if is_user_directly_authorized(tdata, email):
+                        found_tid = tid
+                        found_role = get_user_role(tdata, email)
+                        break
+                if not found_tid:
+                    return self._send_json(
+                        {
+                            "ok": False,
+                            "error": f"La cuenta {email} no figura en la Lista Blanca familiar. Solicitá acceso al propietario.",
+                        },
+                        403,
+                    )
+                active_tree_id = found_tid
+                role = found_role
+
+        token = make_session_token(email, display_name=display_name)
+        return self._send_json(
+            {
+                "ok": True,
+                "userEmail": email,
+                "displayName": display_name,
+                "role": role,
+                "treeId": active_tree_id,
+                "theme": get_user_theme(email),
+            },
             extra_headers=self._session_cookie_headers(token),
         )
 
@@ -2871,7 +3079,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         action_desc = body.get("actionDesc") or "Actualizó la lista de accesos del lienzo"
         data = load_family_data(tree_id)
         meta = data.setdefault("metadata", {})
-        owner = (meta.get("ownerEmail") or "martin.alvarez@gmail.com").lower()
+        owner = (meta.get("ownerEmail") or default_owner_email()).lower()
         role = get_user_role(data, requester)
 
         if role not in ("Propietario", "Co-editor"):
@@ -3780,6 +3988,8 @@ def get_local_ip():
 
 
 if __name__ == "__main__":
+    if is_clean_start():
+        load_family_data("default")
     local_ip = get_local_ip()
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer((HOST, PORT), FamilyTreeHandler)

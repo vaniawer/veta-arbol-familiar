@@ -7,10 +7,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>🌳 Familia Álvarez – Conti</title>
+  <title>🌳 Árbol Familiar</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%237C4D33'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='38'%3E%F0%9F%8C%B3%3C/text%3E%3C/svg%3E" />
   <link rel="manifest" href="./manifest.json" />
-  <link rel="stylesheet" href="./styles.css?v=17" />
+  <link rel="stylesheet" href="./styles.css?v=18" />
 </head>
 <body>
   <!-- ========================================================================
@@ -22,7 +22,7 @@
         <div class="auth-crest">🌳</div>
         <div>
           <span class="auth-pill">Acceso Familiar Privado</span>
-          <h1>Familia Álvarez – Conti</h1>
+          <h1>Árbol Familiar</h1>
         </div>
       </div>
 
@@ -40,25 +40,26 @@
         </button>
       </div>
 
-      <div id="auth-panel-google" class="auth-options">
-        <label class="auth-label" for="auth-email-select">Cuenta de Google:</label>
-        <select id="auth-email-select" class="auth-select">
-          <option value="martin.alvarez@gmail.com">👑 martin.alvarez@gmail.com (Propietario)</option>
-          <option value="elena.conti@gmail.com">✍️ elena.conti@gmail.com (Co-editora)</option>
-          <option value="lucia.alvarez@gmail.com">👁️ lucia.alvarez@gmail.com (Solo Lectura)</option>
-          <option value="roberto.alvarez@gmail.com">👁️ roberto.alvarez@gmail.com (Solo Lectura)</option>
-          <option value="desconocido@gmail.com">⛔ desconocido@gmail.com (No autorizado)</option>
-        </select>
+      <div id="auth-panel-google" class="auth-options space-y-2.5">
+        <div id="auth-demo-box" class="space-y-2">
+          <label class="auth-label" for="auth-email-select">Cuenta de Google (modo prueba):</label>
+          <select id="auth-email-select" class="auth-select"></select>
 
-        <button id="btn-google-login" class="btn-google">
-          <svg class="google-icon" viewBox="0 0 24 24" width="18" height="18">
-            <path fill="#EA4335" d="M12 5c1.6 0 3 .6 4.1 1.7l3.1-3.1C17.3 1.8 14.8 1 12 1 7.4 1 3.5 3.6 1.6 7.4l3.7 2.8C6.2 7.2 8.9 5 12 5z"/>
-            <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.6l3.7 2.9c2.2-2 3.7-5 3.7-8.7z"/>
-            <path fill="#FBBC05" d="M5.3 14.8c-.2-.8-.4-1.6-.4-2.5s.2-1.7.4-2.5L1.6 7C.6 9 0 11.2 0 13.5s.6 4.5 1.6 6.5l3.7-2.9z"/>
-            <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3.1 0-5.8-2.1-6.7-5l-3.7 2.8C3.5 21.4 7.4 24 12 24z"/>
-          </svg>
-          <span>Continuar con Google</span>
-        </button>
+          <button id="btn-google-login" class="btn-google">
+            <svg class="google-icon" viewBox="0 0 24 24" width="18" height="18">
+              <path fill="#EA4335" d="M12 5c1.6 0 3 .6 4.1 1.7l3.1-3.1C17.3 1.8 14.8 1 12 1 7.4 1 3.5 3.6 1.6 7.4l3.7 2.8C6.2 7.2 8.9 5 12 5z"/>
+              <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.6l3.7 2.9c2.2-2 3.7-5 3.7-8.7z"/>
+              <path fill="#FBBC05" d="M5.3 14.8c-.2-.8-.4-1.6-.4-2.5s.2-1.7.4-2.5L1.6 7C.6 9 0 11.2 0 13.5s.6 4.5 1.6 6.5l3.7-2.9z"/>
+              <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3.1 0-5.8-2.1-6.7-5l-3.7 2.8C3.5 21.4 7.4 24 12 24z"/>
+            </svg>
+            <span>Continuar con Google</span>
+          </button>
+        </div>
+
+        <div id="auth-google-gis-box" class="hidden space-y-2">
+          <div id="google-signin-btn-container" class="flex justify-center"></div>
+          <p id="google-signin-status" class="text-[11px] text-stone-500 text-center"></p>
+        </div>
 
         <div id="auth-error" class="auth-error hidden">
           ⚠️ Esta cuenta no figura en la Lista Blanca familiar. Solicita acceso al propietario.
@@ -68,7 +69,7 @@
       <div id="auth-panel-code" class="auth-options hidden space-y-2.5">
         <div>
           <label class="auth-label" for="auth-code-name">Tu nombre y apellido:</label>
-          <input type="text" id="auth-code-name" class="auth-select mb-0" placeholder="Ej: Tía Marta Álvarez" />
+          <input type="text" id="auth-code-name" class="auth-select mb-0" placeholder="Ej: Tía Marta" />
         </div>
         <div>
           <label class="auth-label" for="auth-code-pin">Código de Invitación o PIN familiar:</label>
@@ -154,9 +155,9 @@
       <div class="sidebar-brand">
         <span class="sidebar-crest">🌳</span>
         <div>
-          <div class="sidebar-title">Familia Álvarez – Conti</div>
+          <div class="sidebar-title">Árbol Familiar</div>
           <div class="sidebar-subtitle">
-            <span id="member-count-badge">12</span> integrantes · <span id="role-status-badge">👑</span>
+            <span id="member-count-badge">0</span> integrantes · <span id="role-status-badge">👑</span>
           </div>
         </div>
       </div>
@@ -170,7 +171,7 @@
         <div class="active-user-row" id="user-chip" title="Toca para cambiar de cuenta o ingresar con PIN">
           <span class="user-dot"></span>
           <span id="user-role-tag" class="user-role-tag">👑 Propietario</span>
-          <span id="user-email-label" class="user-email-trunc">martin.alvarez@gmail.com</span>
+          <span id="user-email-label" class="user-email-trunc">Sin sesión</span>
         </div>
         <div id="sidebar-quick-switch-wrap">
           <label class="sidebar-QuickSwitch-label" for="sidebar-role-switcher">Cambiar cuenta/rol de prueba:</label>
@@ -235,10 +236,10 @@
             <span>🌳 Todos los familiares</span>
           </button>
           <button class="sidebar-filter-btn" data-filter="paterna">
-            <span>🟦 Rama Paterna (Álvarez – Méndez)</span>
+            <span>🟦 Rama Paterna</span>
           </button>
           <button class="sidebar-filter-btn" data-filter="materna">
-            <span>🟩 Rama Materna (Conti – Valdés)</span>
+            <span>🟩 Rama Materna</span>
           </button>
           <button class="sidebar-filter-btn" data-filter="letters">
             <span>✉️ Con Cartas Manuscritas y Voz</span>
@@ -401,7 +402,7 @@
       <div class="drawer-portrait-sm" id="drawer-portrait"></div>
       <div class="drawer-title-compact">
         <div class="drawer-name-row">
-          <h2 id="drawer-name">Héctor Álvarez</h2>
+          <h2 id="drawer-name">Familiar</h2>
           <span class="years-badge" id="drawer-years">1934–2018</span>
         </div>
         <div class="drawer-sub-row">
@@ -517,7 +518,7 @@
       <div class="perm-section">
         <div class="perm-owner-box">
           <span class="role-badge">👑 Propietario Único (Drive + Decisiones)</span>
-          <div class="perm-owner-email" id="perm-owner-email">martin.alvarez@gmail.com</div>
+          <div class="perm-owner-email" id="perm-owner-email">—</div>
         </div>
 
         <!-- Selector rápido de rol -->
@@ -585,7 +586,7 @@
       </div>
 
       <div class="drive-optimization-banner">
-        ☁️ Destino: <strong>Google Drive de <span id="upload-owner-label">martin.alvarez@gmail.com</span></strong>
+        ☁️ Destino: <strong>Google Drive de <span id="upload-owner-label">Propietario</span></strong>
       </div>
 
       <form id="form-upload-media" class="modal-form" novalidate>
@@ -806,7 +807,7 @@
         <div class="form-row">
           <label>
             Nombre y Apellido:
-            <input type="text" id="member-name-input" placeholder="Ej: Don Fermín Álvarez" data-label="Nombre y Apellido" required />
+            <input type="text" id="member-name-input" placeholder="Ej: Don Fermín" data-label="Nombre y Apellido" required />
           </label>
           <label>
             Apodo:
@@ -1068,7 +1069,7 @@
       <form id="form-submit-comment" class="modal-form space-y-2" novalidate>
         <label>
           Tu nombre visible (quien envía la sugerencia):
-          <input type="text" id="comment-author-input" placeholder="Ej: Lucía Álvarez" data-label="Tu nombre" required />
+          <input type="text" id="comment-author-input" placeholder="Ej: Lucía" data-label="Tu nombre" required />
         </label>
         <div id="comment-verified-identity" class="text-[11px] text-stone-600 bg-stone-100 border border-stone-200 rounded-lg px-2.5 py-1.5">
           🔐 Identidad registrada de sesión: —
@@ -1252,6 +1253,6 @@
   <!-- TOAST DE NOTIFICACIÓN -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=17"></script>
+  <script src="./app.js?v=18"></script>
 </body>
 </html>

@@ -8,8 +8,10 @@ import base64
 import copy
 import io
 import json
+import os
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -1914,6 +1916,160 @@ class FamilyTreeServerTests(unittest.TestCase):
                 finally:
                     httpd.shutdown()
                     httpd.server_close()
+
+    def test_clean_start_and_google_signin_oauth(self):
+        """Despliegue A3: arranque limpio sin datos demo (CLEAN_START=1) y Google Sign-In real (/api/session/google)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            tmp_state = tmp_path / "familia_estado.json"
+            tmp_uploads = tmp_path / "uploads"
+
+            with mock.patch.object(server, "STATE_FILE", tmp_state), mock.patch.object(
+                server, "UPLOADS_DIR", tmp_uploads
+            ), mock.patch.object(server, "PUBLIC_DIR", tmp_path):
+                # 1. CLEAN_START=1 sin INITIAL_OWNER_EMAIL válido falla explícitamente
+                with mock.patch.dict(os.environ, {"CLEAN_START": "1", "INITIAL_OWNER_EMAIL": ""}, clear=False):
+                    with self.assertRaises(ValueError):
+                        server.load_family_data("default")
+
+                clean_env = {
+                    "CLEAN_START": "1",
+                    "INITIAL_OWNER_EMAIL": "dueno.real@gmail.com",
+                    "INITIAL_FAMILY_NAME": "Familia Real",
+                    "INITIAL_FOUNDER_NAME": "Ana Real",
+                    "ALLOW_DEMO_LOGIN": "0",
+                    "GOOGLE_CLIENT_ID": "",
+                }
+                with mock.patch.dict(os.environ, clean_env, clear=False):
+                    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FamilyTreeHandler)
+                    port = httpd.server_address[1]
+                    th = threading.Thread(target=httpd.serve_forever, daemon=True)
+                    th.start()
+                    base_url = f"http://127.0.0.1:{port}"
+
+                    def get_json(path, cookie_hdr=None):
+                        hdrs = {"Cookie": cookie_hdr} if cookie_hdr else {}
+                        req = urllib.request.Request(f"{base_url}{path}", headers=hdrs)
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            return json.loads(resp.read().decode("utf-8"))
+
+                    def post_json_raw(path, payload, cookie_hdr=None):
+                        hdrs = {"Content-Type": "application/json"}
+                        if cookie_hdr:
+                            hdrs["Cookie"] = cookie_hdr
+                        req = urllib.request.Request(
+                            f"{base_url}{path}",
+                            data=json.dumps(payload).encode("utf-8"),
+                            headers=hdrs,
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            return resp.headers, json.loads(resp.read().decode("utf-8"))
+
+                    try:
+                        # Sin GOOGLE_CLIENT_ID -> 503
+                        with self.assertRaises(urllib.error.HTTPError) as ctx_503:
+                            post_json_raw("/api/session/google", {"credential": "tok"})
+                        self.assertEqual(ctx_503.exception.code, 503)
+                        ctx_503.exception.close()
+
+                        # Selector demo deshabilitado -> 403
+                        with self.assertRaises(urllib.error.HTTPError) as ctx_demo:
+                            post_json_raw("/api/session/demo", {"email": "dueno.real@gmail.com"})
+                        self.assertEqual(ctx_demo.exception.code, 403)
+                        ctx_demo.exception.close()
+
+                        # Ahora con GOOGLE_CLIENT_ID configurado
+                        with mock.patch.dict(
+                            os.environ,
+                            {"GOOGLE_CLIENT_ID": "test-client-id.apps.googleusercontent.com"},
+                            clear=False,
+                        ):
+                            me_anon = get_json("/api/session/me")
+                            self.assertFalse(me_anon["demoLoginEnabled"])
+                            self.assertEqual(me_anon["demoUsers"], [])
+                            self.assertEqual(me_anon["googleClientId"], "test-client-id.apps.googleusercontent.com")
+                            self.assertEqual(me_anon["familyName"], "Familia Real")
+
+                            # Validación directa de verify_google_id_token: aud incorrecto o correo no verificado -> ValueError
+                            class _FakeResp:
+                                def __init__(self, obj):
+                                    self._raw = json.dumps(obj).encode("utf-8")
+
+                                def read(self):
+                                    return self._raw
+
+                                def __enter__(self):
+                                    return self
+
+                                def __exit__(self, *a):
+                                    return False
+
+                            with mock.patch.object(
+                                urllib.request,
+                                "urlopen",
+                                return_value=_FakeResp(
+                                    {
+                                        "aud": "otro-client.apps.googleusercontent.com",
+                                        "iss": "https://accounts.google.com",
+                                        "email": "dueno.real@gmail.com",
+                                        "email_verified": "true",
+                                        "exp": str(int(time.time()) + 3600),
+                                    }
+                                ),
+                            ):
+                                with self.assertRaises(ValueError):
+                                    server.verify_google_id_token("bad-aud")
+
+                            with mock.patch.object(
+                                urllib.request,
+                                "urlopen",
+                                return_value=_FakeResp(
+                                    {
+                                        "aud": "test-client-id.apps.googleusercontent.com",
+                                        "iss": "https://accounts.google.com",
+                                        "email": "dueno.real@gmail.com",
+                                        "email_verified": "false",
+                                        "exp": str(int(time.time()) + 3600),
+                                    }
+                                ),
+                            ):
+                                with self.assertRaises(ValueError):
+                                    server.verify_google_id_token("unverified-email")
+
+                            # Token válido pero correo fuera de la Lista Blanca -> 403
+                            with mock.patch.object(
+                                server,
+                                "verify_google_id_token",
+                                return_value={"email": "intruso@gmail.com", "name": "Intruso"},
+                            ):
+                                with self.assertRaises(urllib.error.HTTPError) as ctx_403:
+                                    post_json_raw("/api/session/google", {"credential": "ok-tok"})
+                                self.assertEqual(ctx_403.exception.code, 403)
+                                ctx_403.exception.close()
+
+                            # Token válido del primer propietario -> 200, cookie __session y árbol limpio
+                            with mock.patch.object(
+                                server,
+                                "verify_google_id_token",
+                                return_value={"email": "dueno.real@gmail.com", "name": "Ana Real"},
+                            ):
+                                hdrs, g_res = post_json_raw("/api/session/google", {"credential": "ok-owner"})
+                            self.assertTrue(g_res["ok"])
+                            self.assertEqual(g_res["userEmail"], "dueno.real@gmail.com")
+                            self.assertEqual(g_res["role"], "Propietario")
+                            cookie_val = hdrs.get("Set-Cookie", "").split(";", 1)[0]
+                            self.assertTrue(cookie_val.startswith("__session="))
+
+                            fam = get_json("/api/family", cookie_hdr=cookie_val)
+                            self.assertEqual(fam["metadata"]["ownerEmail"], "dueno.real@gmail.com")
+                            self.assertEqual(fam["metadata"]["familyName"], "Familia Real")
+                            self.assertEqual(len(fam["members"]), 1)
+                            self.assertEqual(fam["members"][0]["id"], "fundador-default")
+                            self.assertEqual(fam["members"][0]["name"], "Ana Real")
+                    finally:
+                        httpd.shutdown()
+                        httpd.server_close()
 
 
 if __name__ == "__main__":

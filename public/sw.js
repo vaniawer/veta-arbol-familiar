@@ -1,9 +1,9 @@
-const CACHE_NAME = "arbol-familiar-v17";
+const CACHE_NAME = "arbol-familiar-v18";
 const ASSETS = [
   "/",
   "/index.html",
-  "/styles.css?v=17",
-  "/app.js?v=17",
+  "/styles.css?v=18",
+  "/app.js?v=18",
   "/manifest.json"
 ];
 
@@ -27,6 +27,7 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
 
+  if (url.origin !== self.location.origin) return;
   // Nunca almacenar respuestas de API privada ni archivos subidos en caché compartida
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/uploads/")) return;
 

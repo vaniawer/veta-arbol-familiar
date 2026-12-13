@@ -99,6 +99,31 @@ python3 -m unittest discover -p "test_*.py" -v
 
 ---
 
-## ☁️ Despliegue en la Nube (Referencia)
+## ☁️ Despliegue en Servidor Descabezado (Tailscale Funnel + Google Sign-In)
 
-Cuando decidas publicar el sitio en internet, revisá [`PLAN_DESPLIEGUE_GOOGLE.md`](PLAN_DESPLIEGUE_GOOGLE.md) con el detalle paso a paso para alojarlo a **$0/mes** en **Firebase Hosting (`*.web.app`) + Google Cloud Run + Google Drive**, aprovechando los beneficios de **Google AI Pro** y el checklist obligatorio de seguridad (**Google Sign-In real + cookie `__session` firmada**).
+Para publicar en un servidor Linux sin pantalla (y con tu cuenta real de Google como primer Propietario):
+
+1. **Clonar en el servidor y configurar `.env` privado:**
+   ```bash
+   git clone https://github.com/vaniawer/arbol-familiar.git
+   cd arbol-familiar
+   cp .env.example .env
+   chmod 600 .env
+   ```
+   Completá en `.env`:
+   - `HOST=127.0.0.1` y `PORT=8765`
+   - `ALLOW_DEMO_LOGIN=0` y `COOKIE_SECURE=1`
+   - `CLEAN_START=1`, `INITIAL_OWNER_EMAIL=tu_correo@gmail.com`, `INITIAL_FAMILY_NAME="Familia ..."`, `INITIAL_FOUNDER_NAME="Nombre Inicial"`
+   - `GOOGLE_CLIENT_ID=<tu_client_id>.apps.googleusercontent.com` (OAuth 2.0 Web en Google Cloud Console, agregando `https://<equipo>.<tailnet>.ts.net` en *Authorized JavaScript origins* y dejando la pantalla de consentimiento en *Production*)
+   - `PUBLIC_ORIGIN=https://<equipo>.<tailnet>.ts.net`
+
+2. **Publicar con Tailscale Funnel y `systemd`:**
+   ```bash
+   sudo cp deploy/arbol-familiar.service.example /etc/systemd/system/arbol-familiar.service
+   # Editá <TU_USUARIO> y <RUTA_REPO> en /etc/systemd/system/arbol-familiar.service
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now arbol-familiar
+   sudo tailscale funnel --bg 8765
+   ```
+
+Cuando decidas migrar al ecosistema Google Cloud, revisá [`PLAN_DESPLIEGUE_GOOGLE.md`](PLAN_DESPLIEGUE_GOOGLE.md) (**Firebase Hosting + Google Cloud Run + Google Drive**).
