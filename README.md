@@ -54,8 +54,8 @@ Aplicación web local y PWA instalable para explorar, preservar y editar de form
 
 ### 1. Arranque básico del servidor local
 ```bash
-git clone https://github.com/vaniawer/arbol-familiar.git
-cd arbol-familiar
+git clone https://github.com/vaniawer/veta-arbol-familiar.git
+cd veta-arbol-familiar
 python3 server.py
 ```
 Luego abrí **`http://localhost:8765`** en tu navegador.
@@ -105,8 +105,8 @@ Para publicar en un servidor Linux sin pantalla (y con tu cuenta real de Google 
 
 1. **Clonar en el servidor y configurar `.env` privado:**
    ```bash
-   git clone https://github.com/vaniawer/arbol-familiar.git
-   cd arbol-familiar
+   git clone https://github.com/vaniawer/veta-arbol-familiar.git
+   cd veta-arbol-familiar
    cp .env.example .env
    chmod 600 .env
    ```
