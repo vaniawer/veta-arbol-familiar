@@ -7,7 +7,7 @@ Aplicación web local y PWA instalable para explorar, preservar y editar de form
 ## ✨ Características Principales
 
 ### 🗺️ Visualización y Navegación
-- **Múltiples vistas:** Lienzo genealógico infinito con curvas Bézier y auto-ordenado, vista **Familiar Foco** (optimizada para pantallas chicas), vista **Lista** y **Línea de Tiempo** cronológica.
+- **Múltiples vistas:** Lienzo genealógico infinito con curvas Bézier y auto-ordenado, vista **Foco en Familiar** (optimizada para pantallas chicas), vista **Lista** y **Línea de Tiempo** cronológica.
 - **N-nupcias y vínculos complejos:** Soporte para múltiples parejas/matrimonios con símbolos distintivos (`♡ / ♥ / †`) y relaciones familiares extendidas.
 - **Edad dinámica automática:** Calcula y muestra la edad actual o la edad de fallecimiento (`84 años` / `† 81 años`) en tarjetas, foco, lista y ficha de perfil.
 - **Interfaz responsiva y PWA offline:** Menú lateral colapsable (con nombre de la familia, contador de integrantes y rol), panel deslizable de vistas exclusivo en móvil, favicon SVG y título dinámico en la pestaña del navegador (`🌳 Familia ...`) y URL sincronizada (`?tree=<id>`).

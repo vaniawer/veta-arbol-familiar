@@ -485,3 +485,11 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 - **Descripción:** Configurar servicio `systemd` con `Type=notify`, `WatchdogSec=45`, `KillMode=control-group`, `PrivateTmp=true`, `MemoryMax=512M` y `Restart=always`; limpiar archivos residuales (`*.tmp`, `.uploading-*`) y cachés en memoria al arrancar; escribir subidas binarias de forma atómica y reintentar automáticamente subidas pendientes ante reconexiones.
 - **Archivos involucrados:**
   - `server.py` (`cleanup_stale_temp_files()`, `sd_notify()`, `start_systemd_watchdog()`, `_handle_post_upload_file()`), `deploy/arbol-familiar.service.example`, `public/app.js`, `public/index.html`, `public/sw.js` (`v22`), `test_server.py`
+
+---
+
+## 50. Ubicación direccional por rama, "Foco en Familiar" y sección "Contacto" + "Informar de un error"
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Ubicar rama `paterna` a la izquierda del familiar más cercano, `materna` a la derecha, `ambas` en el centro simétrico y `ninguna` junto a su pareja tanto al agregar como en `tidy_family_layout()` (con margen izquierdo seguro); renombrar "Familiar Foco" a **"Foco en Familiar"**; reemplazar "Contactar al propietario" por **"Informar de un error"** y agregar sección **"Contacto"** configurable vía `.env`.
+- **Archivos involucrados:**
+  - `server.py` (`tidy_family_layout()`, `normalize_canvas_left_margin()`, `get_owner_contacts()`, `GET /api/session/me`), `.env.example`, `README.md`, `public/index.html`, `public/app.js`, `public/sw.js` (`v23`), `test_server.py`

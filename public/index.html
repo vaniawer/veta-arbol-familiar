@@ -10,7 +10,7 @@
   <title>🌳 Árbol Familiar</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%237C4D33'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='38'%3E%F0%9F%8C%B3%3C/text%3E%3C/svg%3E" />
   <link rel="manifest" href="./manifest.json" />
-  <link rel="stylesheet" href="./styles.css?v=22" />
+  <link rel="stylesheet" href="./styles.css?v=23" />
 </head>
 <body>
   <!-- ========================================================================
@@ -121,7 +121,7 @@
     <!-- Acciones rápidas por íconos a la derecha (escritorio) + botón Vistas (móvil - Punto 19) -->
     <div class="topbar-right">
       <div class="view-toggle desktop-only-control" role="group" aria-label="Cambiar vista">
-        <button id="btn-view-focus" class="view-btn" title="Modo Móvil: Familiar Foco">🎯</button>
+        <button id="btn-view-focus" class="view-btn" title="Modo Móvil: Foco en Familiar">🎯</button>
         <button id="btn-view-canvas" class="view-btn active" title="Vista Lienzo Interactivo">🗺️</button>
         <button id="btn-view-list" class="view-btn" title="Vista Lista por Generación">📱</button>
       </div>
@@ -299,17 +299,22 @@
             <span class="sa-arrow">↗</span>
           </a>
           <a
-            id="sidebar-contact-owner-link"
+            id="sidebar-bug-report-link"
             href="https://github.com/vaniawer/veta-arbol-familiar/issues"
             target="_blank"
             rel="noopener noreferrer"
             class="sidebar-link-btn"
             style="text-decoration:none;"
           >
-            <span>✉️ Contactar al propietario</span>
+            <span>🐛 Informar de un error</span>
             <span class="sa-arrow">↗</span>
           </a>
         </div>
+      </div>
+
+      <div id="sidebar-contact-section" class="sidebar-section hidden">
+        <div class="sidebar-section-label">📬 Contacto</div>
+        <div id="sidebar-contact-links" class="sidebar-menu-links"></div>
       </div>
     </div>
   </aside>
@@ -335,7 +340,7 @@
         <div class="sidebar-section-label">Modo de Visualización</div>
         <div class="sidebar-filter-list">
           <button type="button" class="sidebar-filter-btn views-drawer-btn" data-drawer-view="focus">
-            <span>🎯 <strong>Familiar Foco</strong> · Ideal para celular</span>
+            <span>🎯 <strong>Foco en Familiar</strong> · Ideal para celular</span>
           </button>
           <button type="button" class="sidebar-filter-btn views-drawer-btn" data-drawer-view="canvas">
             <span>🗺️ <strong>Mapa / Lienzo</strong> · Árbol completo interactivo</span>
@@ -1304,6 +1309,6 @@
   <!-- TOAST DE NOTIFICACIÓN -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=22"></script>
+  <script src="./app.js?v=23"></script>
 </body>
 </html>

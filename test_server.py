@@ -2533,6 +2533,40 @@ class FamilyTreeServerTests(unittest.TestCase):
                 self.assertEqual(srv_sock.recv(64), b"READY=1")
                 self.assertEqual(srv_sock.recv(64), b"WATCHDOG=1")
 
+    def test_branch_directional_layout_and_owner_contacts(self):
+        """Directiva por rama (paterna izq, ambas centro, materna der) + margen izquierdo + contactos .env."""
+        members = [
+            {"id": "tia-mat", "name": "Tía Mat", "generation": 1, "branch": "materna", "x": 100, "y": 110, "siblingIds": ["madre"], "parentIds": []},
+            {"id": "madre", "name": "Madre", "generation": 1, "branch": "materna", "x": 300, "y": 110, "spouseId": "padre", "siblingIds": ["tia-mat"], "parentIds": []},
+            {"id": "padre", "name": "Padre", "generation": 1, "branch": "paterna", "x": 400, "y": 110, "spouseId": "madre", "siblingIds": ["tio-pat"], "parentIds": []},
+            {"id": "tio-pat", "name": "Tío Pat", "generation": 1, "branch": "paterna", "x": 900, "y": 110, "siblingIds": ["padre"], "parentIds": []},
+            {"id": "hijo-1", "name": "Hijo 1", "generation": 2, "branch": "ambas", "x": 200, "y": 380, "parentIds": ["padre", "madre"], "siblingIds": ["hijo-2"]},
+            {"id": "hijo-2", "name": "Hijo 2", "generation": 2, "branch": "ambas", "x": 500, "y": 380, "parentIds": ["padre", "madre"], "siblingIds": ["hijo-1"]},
+        ]
+        server.tidy_family_layout(members)
+        by_id = {m["id"]: m for m in members}
+        self.assertLess(by_id["tio-pat"]["x"], by_id["padre"]["x"])
+        self.assertLess(by_id["padre"]["x"], by_id["madre"]["x"])
+        self.assertLess(by_id["madre"]["x"], by_id["tia-mat"]["x"])
+        expected_mid = (by_id["padre"]["x"] + by_id["madre"]["x"]) / 2
+        children_mid = (by_id["hijo-1"]["x"] + by_id["hijo-2"]["x"]) / 2
+        self.assertAlmostEqual(children_mid, expected_mid, delta=5)
+
+        server.normalize_canvas_left_margin([{"id": "a", "x": -120}, {"id": "b", "x": 180}], min_x=100)
+        shifted = [{"id": "a", "x": -120}, {"id": "b", "x": 180}]
+        server.normalize_canvas_left_margin(shifted, min_x=100)
+        self.assertEqual(shifted[0]["x"], 100)
+        self.assertEqual(shifted[1]["x"], 400)
+
+        with mock.patch.dict(
+            os.environ,
+            {"OWNER_CONTACT_EMAIL": "test@example.org", "OWNER_TELEGRAM_HANDLE": "@demo_user"},
+            clear=False,
+        ):
+            contacts = server.get_owner_contacts()
+            self.assertEqual(contacts[0]["href"], "mailto:test@example.org")
+            self.assertEqual(contacts[1]["href"], "https://t.me/demo_user")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -114,7 +114,7 @@ const state = {
   ocrReviewMemberId: null,
   ocrReviewLetterId: null,
 
-  // Estado para modo móvil Familiar Foco, comentarios y acceso por PIN
+  // Estado para modo móvil Foco en Familiar, comentarios y acceso por PIN
   focusMemberId: null,
   readerComments: [],
   currentAccessRole: null,
@@ -180,7 +180,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   updateTouchModeUI();
   fitTreeToScreen(false);
 
-  // Punto 3: En teléfonos móviles iniciar automáticamente en el modo adaptativo "Familiar Foco"
+  // Punto 3: En teléfonos móviles iniciar automáticamente en el modo adaptativo "Foco en Familiar"
   if (window.innerWidth < 768) {
     switchViewMode("focus");
   }
@@ -3026,7 +3026,7 @@ function renderFocusView() {
 
   container.innerHTML = `
     <div class="bg-amber-50/90 border border-stone-300 rounded-xl p-2.5 flex items-center justify-between gap-2">
-      <div class="text-xs font-bold text-stone-700">🎯 Familiar Foco · ${getGenerationLabel(Number(active.generation ?? 1))}</div>
+      <div class="text-xs font-bold text-stone-700">🎯 Foco en Familiar · ${getGenerationLabel(Number(active.generation ?? 1))}</div>
       <select id="focus-member-jump" class="border border-stone-300 rounded-lg px-2 py-1 text-xs bg-white max-w-[160px]">
         ${state.members
           .map((m) => `<option value="${escapeHTML(m.id)}" ${m.id === active.id ? "selected" : ""}>${escapeHTML(m.name)}</option>`)
@@ -3537,17 +3537,43 @@ async function initSessionAndLoadTree() {
     state.demoUsers = Array.isArray(json.demoUsers) ? json.demoUsers : [];
     state.googleClientId = json.googleClientId || "";
 
-    const contactLink = document.getElementById("sidebar-contact-owner-link");
-    if (contactLink && json.projectContactUrl) {
-      contactLink.href = json.projectContactUrl;
-      if (json.projectContactUrl.startsWith("mailto:")) {
-        contactLink.removeAttribute("target");
-        contactLink.removeAttribute("rel");
+    const bugLink = document.getElementById("sidebar-bug-report-link");
+    const bugUrl = json.bugReportUrl || json.projectContactUrl;
+    if (bugLink && bugUrl) {
+      bugLink.href = bugUrl;
+      if (bugUrl.startsWith("mailto:")) {
+        bugLink.removeAttribute("target");
+        bugLink.removeAttribute("rel");
       }
     }
     const ghLink = document.getElementById("sidebar-github-link");
     if (ghLink && json.githubRepoUrl) {
       ghLink.href = json.githubRepoUrl;
+    }
+    const contactSec = document.getElementById("sidebar-contact-section");
+    const contactLinksEl = document.getElementById("sidebar-contact-links");
+    if (contactSec && contactLinksEl) {
+      const contacts = Array.isArray(json.ownerContacts) ? json.ownerContacts : [];
+      if (contacts.length === 0) {
+        contactSec.classList.add("hidden");
+        contactLinksEl.innerHTML = "";
+      } else {
+        const iconFor = (t) => (t === "email" ? "✉️" : t === "telegram" ? "✈️" : "💬");
+        contactLinksEl.innerHTML = contacts
+          .map((c) => {
+            const href = String(c.href || "#");
+            const isExternal = !href.startsWith("mailto:");
+            const attrs = isExternal ? `target="_blank" rel="noopener noreferrer"` : "";
+            return `
+              <a href="${escapeHTML(href)}" ${attrs} class="sidebar-link-btn" style="text-decoration:none;">
+                <span class="truncate">${iconFor(c.type)} ${escapeHTML(c.label)}: ${escapeHTML(c.value)}</span>
+                <span class="sa-arrow">↗</span>
+              </a>
+            `;
+          })
+          .join("");
+        contactSec.classList.remove("hidden");
+      }
     }
 
     const authTitle = document.querySelector("#auth-modal h1");
@@ -6444,18 +6470,42 @@ function setupMemberModal() {
     let y = existingMember ? existingMember.y : getIdealYForGeneration(generation);
 
     if (!isEdit) {
+      const isOccupied = (cx, cy) =>
+        state.members.some((m) => Math.abs(m.x - cx) < 190 && Math.abs(m.y - cy) < 85);
+      const findFreeX = (baseX, rowY, mode) => {
+        if (!isOccupied(baseX, rowY)) return baseX;
+        for (let step = 1; step <= 40; step++) {
+          if (mode === "left") {
+            const cand = baseX - step * 265;
+            if (!isOccupied(cand, rowY)) return cand;
+          } else if (mode === "right") {
+            const cand = baseX + step * 265;
+            if (!isOccupied(cand, rowY)) return cand;
+          } else {
+            const candR = baseX + step * 265;
+            if (!isOccupied(candR, rowY)) return candR;
+            const candL = baseX - step * 265;
+            if (!isOccupied(candL, rowY)) return candL;
+          }
+        }
+        return baseX;
+      };
+
+      let mode = branch === "paterna" ? "left" : branch === "materna" ? "right" : "center";
       if (primaryPartnerId) {
         const sp = state.members.find((m) => m.id === primaryPartnerId);
         if (sp) {
-          const isLeftPartner = partnerships[0]?.status === "previous" || partnerships[0]?.status === "deceased";
-          x = isLeftPartner ? Math.max(40, sp.x - 275) : sp.x + 275;
+          const isPrev = partnerships[0]?.status === "previous" || partnerships[0]?.status === "deceased";
+          const placeLeft = isPrev || branch === "paterna" || (branch === "ninguna" && sp.branch === "paterna");
+          mode = placeLeft ? "left" : "right";
+          x = placeLeft ? sp.x - 275 : sp.x + 275;
           y = sp.y;
         }
       } else if (childrenIds.length > 0) {
         const ch = state.members.find((m) => m.id === childrenIds[0]);
         if (ch) {
-          x = ch.x;
           y = ch.y - 270;
+          x = branch === "paterna" ? ch.x - 140 : branch === "materna" ? ch.x + 140 : ch.x;
         }
       } else if (parentIds.length > 0) {
         const pObjs = parentIds.map((pid) => state.members.find((m) => m.id === pid)).filter(Boolean);
@@ -6463,20 +6513,35 @@ function setupMemberModal() {
           x = Math.round((pObjs[0].x + pObjs[1].x) / 2);
           y = pObjs[0].y + 270;
         } else if (pObjs.length === 1) {
-          x = pObjs[0].x + 30;
+          x = branch === "paterna" ? pObjs[0].x - 120 : branch === "materna" ? pObjs[0].x + 120 : pObjs[0].x;
           y = pObjs[0].y + 270;
         }
       } else if (siblingIds.length > 0) {
         const sibObj = state.members.find((m) => m.id === siblingIds[0]);
         if (sibObj) {
-          x = sibObj.x + 295;
           y = sibObj.y;
+          x = branch === "paterna" ? sibObj.x - 295 : branch === "materna" ? sibObj.x + 295 : sibObj.x;
+        }
+      } else {
+        const sameGen = state.members.filter((m) => Number(m.generation ?? 1) === generation);
+        if (sameGen.length > 0) {
+          if (branch === "paterna") {
+            x = Math.min(...sameGen.map((m) => m.x)) - 295;
+          } else if (branch === "materna") {
+            x = Math.max(...sameGen.map((m) => m.x)) + 295;
+          } else {
+            const patXs = sameGen.filter((m) => m.branch === "paterna").map((m) => m.x);
+            const matXs = sameGen.filter((m) => m.branch === "materna").map((m) => m.x);
+            if (patXs.length > 0 && matXs.length > 0) {
+              x = Math.round((Math.max(...patXs) + Math.min(...matXs)) / 2);
+            } else {
+              x = Math.round(sameGen.reduce((acc, m) => acc + m.x, 0) / sameGen.length);
+            }
+          }
         }
       }
 
-      while (state.members.some((m) => Math.abs(m.x - x) < 190 && Math.abs(m.y - y) < 85)) {
-        x += 265;
-      }
+      x = findFreeX(x, y, mode);
     }
 
     const avatarDataUrl = getCroppedAvatarDataUrl();

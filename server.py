@@ -162,6 +162,42 @@ def get_project_contact_url():
     return f"{GITHUB_REPO_URL}/issues"
 
 
+def get_owner_contacts():
+    """Devuelve la lista de contactos directos configurados en .env para el panel lateral."""
+    contacts = []
+    email = (os.environ.get("OWNER_CONTACT_EMAIL") or "").strip()
+    if email and "@" in email:
+        contacts.append(
+            {
+                "type": "email",
+                "label": "Correo",
+                "value": email,
+                "href": f"mailto:{email}",
+            }
+        )
+    tg = (os.environ.get("OWNER_TELEGRAM_HANDLE") or "").strip().lstrip("@")
+    if tg:
+        contacts.append(
+            {
+                "type": "telegram",
+                "label": "Telegram",
+                "value": f"@{tg}",
+                "href": f"https://t.me/{tg}",
+            }
+        )
+    wa = (os.environ.get("OWNER_WHATSAPP_URL") or "").strip()
+    if wa.lower().startswith(("http://", "https://")):
+        contacts.append(
+            {
+                "type": "whatsapp",
+                "label": "WhatsApp",
+                "value": "WhatsApp",
+                "href": wa,
+            }
+        )
+    return contacts
+
+
 def probe_video_codec(file_path):
     """Detecta el códec de video con ffprobe sin transcodificar. Devuelve (codec, incompatible)."""
     ffprobe_bin = shutil.which("ffprobe")
@@ -1060,24 +1096,49 @@ def are_partners_linked(m1, m2):
     return False
 
 
+def normalize_canvas_left_margin(members, min_x=100):
+    """Desplaza todo el lienzo hacia la derecha si alguna tarjeta quedó muy cerca o debajo de x=60."""
+    if not members:
+        return members
+    min_val = min(m.get("x", 0) for m in members)
+    if min_val < 60:
+        shift = int(min_x - min_val)
+        for m in members:
+            m["x"] = m.get("x", 0) + shift
+    return members
+
+
 def tidy_family_layout(members):
     """
     Reordena geométricamente las tarjetas de TODOS los familiares actuales (incluyendo n-nupcias)
-    por nivel generacional, rama y pareja, ubicando ex-parejas/fallecidos a un lado, pareja actual
-    al otro, e hijos centrados debajo de la unión parental correspondiente.
+    por nivel generacional, rama y pareja, ubicando rama paterna a la izquierda, ambas al centro,
+    rama materna a la derecha, ex-parejas/fallecidos a un lado, pareja actual al otro e hijos centrados.
     """
     if not members:
         return members
 
     gens = sorted(set(int(m.get("generation", 1)) for m in members))
     by_id = {m["id"]: m for m in members}
-    branch_order = {"paterna": 0, "ambas": 1, "materna": 2}
+    branch_order = {"paterna": 0, "ambas": 1, "ninguna": 1, "materna": 2}
+
+    def effective_branch(member_obj):
+        br = str(member_obj.get("branch") or "ninguna").strip().lower()
+        if br in ("paterna", "materna", "ambas"):
+            return br
+        parts = get_member_partnerships(member_obj)
+        if len(parts) == 1:
+            sp = by_id.get(parts[0].get("partnerId"))
+            if sp:
+                sp_br = str(sp.get("branch") or "").strip().lower()
+                if sp_br in ("paterna", "materna", "ambas"):
+                    return sp_br
+        return "ambas"
 
     for row_idx, gen in enumerate(gens):
         row_y = 110 + row_idx * 270
         row_members = [m for m in members if int(m.get("generation", 1)) == gen]
         row_members.sort(
-            key=lambda m: (branch_order.get(m.get("branch", "paterna"), 1), m.get("x", 0))
+            key=lambda m: (branch_order.get(effective_branch(m), 1), m.get("x", 0))
         )
 
         ordered_row = []
@@ -1106,7 +1167,7 @@ def tidy_family_layout(members):
             if len(hub_parts) > 1:
                 # Ubicar ex-parejas / parejas fallecidas a la izquierda del núcleo y pareja actual a la derecha
                 left_partners = [
-                     p for p in hub_parts if p.get("status") in ("previous", "deceased")
+                    p for p in hub_parts if p.get("status") in ("previous", "deceased")
                 ]
                 right_partners = [
                     p for p in hub_parts if p.get("status") not in ("previous", "deceased")
@@ -1125,25 +1186,76 @@ def tidy_family_layout(members):
                         visited.add(pid)
                         ordered_row.append(by_id[pid])
             else:
-                visited.add(m["id"])
-                ordered_row.append(m)
+                def _collect_unparented_siblings(root_member):
+                    if any(pid in by_id for pid in (root_member.get("parentIds") or [])):
+                        return []
+                    out = []
+                    for sib_id in (root_member.get("siblingIds") or []):
+                        sib = by_id.get(sib_id)
+                        if (
+                            sib
+                            and sib_id not in visited
+                            and int(sib.get("generation", 1)) == gen
+                            and not any(pid in by_id for pid in (sib.get("parentIds") or []))
+                        ):
+                            out.append(sib)
+                    return out
+
+                sp = None
                 if len(m_parts) == 1:
                     sp_id = m_parts[0].get("partnerId")
-                    if sp_id and sp_id in by_id and sp_id not in visited:
-                        sp = by_id[sp_id]
-                        if int(sp.get("generation", 1)) == gen:
-                            visited.add(sp_id)
-                            ordered_row.append(sp)
-                # Agrupar hermanos directos (siblingIds) contiguos cuando no tienen padres en el árbol
-                if not any(pid in by_id for pid in (m.get("parentIds") or [])):
-                    for sib_id in (m.get("siblingIds") or []):
-                        if sib_id in by_id and sib_id not in visited:
-                            sib = by_id[sib_id]
-                            if int(sib.get("generation", 1)) == gen and not any(
-                                pid in by_id for pid in (sib.get("parentIds") or [])
-                            ):
-                                visited.add(sib_id)
-                                ordered_row.append(sib)
+                    cand_sp = by_id.get(sp_id)
+                    if cand_sp and sp_id not in visited and int(cand_sp.get("generation", 1)) == gen:
+                        sp = cand_sp
+
+                visited.add(m["id"])
+                if sp:
+                    visited.add(sp["id"])
+
+                m_sibs = _collect_unparented_siblings(m)
+                for s in m_sibs:
+                    visited.add(s["id"])
+                sp_sibs = _collect_unparented_siblings(sp) if sp else []
+                for s in sp_sibs:
+                    visited.add(s["id"])
+
+                def _append_sib_with_partner(sib_obj, partner_on_left=False):
+                    s_parts = get_member_partnerships(sib_obj)
+                    s_sp = None
+                    if len(s_parts) == 1:
+                        cand = by_id.get(s_parts[0].get("partnerId"))
+                        if cand and cand["id"] not in visited and int(cand.get("generation", 1)) == gen:
+                            s_sp = cand
+                            visited.add(cand["id"])
+                    if partner_on_left and s_sp:
+                        ordered_row.append(s_sp)
+                    ordered_row.append(sib_obj)
+                    if not partner_on_left and s_sp:
+                        ordered_row.append(s_sp)
+
+                m_br = effective_branch(m)
+                if m_br == "paterna":
+                    for s in m_sibs:
+                        _append_sib_with_partner(s, partner_on_left=True)
+                    ordered_row.append(m)
+                    if sp:
+                        ordered_row.append(sp)
+                    for s in sp_sibs:
+                        _append_sib_with_partner(s, partner_on_left=False)
+                elif m_br == "materna":
+                    ordered_row.append(m)
+                    if sp:
+                        ordered_row.append(sp)
+                    for s in m_sibs:
+                        _append_sib_with_partner(s, partner_on_left=False)
+                    for s in sp_sibs:
+                        _append_sib_with_partner(s, partner_on_left=False)
+                else:
+                    ordered_row.append(m)
+                    if sp:
+                        ordered_row.append(sp)
+                    for s in m_sibs:
+                        _append_sib_with_partner(s, partner_on_left=False)
 
         # Distribuir horizontalmente respetando la unión parental si tienen padres en la fila superior
         has_parents_in_tree = any(
@@ -1173,6 +1285,31 @@ def tidy_family_layout(members):
 
             min_next_x = 100
             for pids, grp in groups:
+                if pids and len(grp) > 1 and all(not get_member_partnerships(x) for x in grp):
+                    pass
+                elif pids and len(grp) > 1:
+                    # Ubicar al hijo con pareja materna al extremo derecho (si grupo es paterno) o viceversa
+                    p_branches = {effective_branch(by_id[pid]) for pid in pids if pid in by_id}
+                    if "paterna" in p_branches and "materna" not in p_branches:
+                        def _pat_child_key(item):
+                            for p in get_member_partnerships(item):
+                                sp = by_id.get(p.get("partnerId"))
+                                if sp and effective_branch(sp) == "materna":
+                                    return 1
+                            return 0 if not get_member_partnerships(item) else 0
+                        # Solo reordenar si no rompe pares de pareja contiguos
+                        if all(not are_partners_linked(grp[k], grp[k + 1]) for k in range(len(grp) - 1)):
+                            grp.sort(key=_pat_child_key)
+                    elif "materna" in p_branches and "paterna" not in p_branches:
+                        def _mat_child_key(item):
+                            for p in get_member_partnerships(item):
+                                sp = by_id.get(p.get("partnerId"))
+                                if sp and effective_branch(sp) == "paterna":
+                                    return 0
+                            return 1
+                        if all(not are_partners_linked(grp[k], grp[k + 1]) for k in range(len(grp) - 1)):
+                            grp.sort(key=_mat_child_key)
+
                 step = 295
                 grp_span = (len(grp) - 1) * step
                 if pids:
@@ -2505,6 +2642,8 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     "familyName": data.get("metadata", {}).get("familyName") or "Árbol Familiar",
                     "githubRepoUrl": GITHUB_REPO_URL,
                     "projectContactUrl": get_project_contact_url(),
+                    "bugReportUrl": f"{GITHUB_REPO_URL}/issues",
+                    "ownerContacts": get_owner_contacts(),
                     "isPinGuest": bool(user_email and user_email.startswith("codigo:")),
                     "pinTreeId": pin_tree if (user_email and user_email.startswith("codigo:")) else "",
                     "treeId": tree_id,
@@ -4506,6 +4645,11 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         updated_member["branch"] = branch_val
 
         replaced = sync_member_into_tree(members, updated_member, children_ids)
+        if not replaced and updated_member.get("x", 100) < 60:
+            if get_user_role(data, user_email) == "Propietario":
+                normalize_canvas_left_margin(members)
+            else:
+                updated_member["x"] = 60
 
         ref_gen = (data.get("metadata") or {}).get("referenceGeneration", 1)
         gen_label = get_generation_label(updated_member.get("generation"), ref_gen)
