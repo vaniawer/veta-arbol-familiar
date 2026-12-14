@@ -10,7 +10,7 @@
   <title>🌳 Árbol Familiar</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%237C4D33'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='38'%3E%F0%9F%8C%B3%3C/text%3E%3C/svg%3E" />
   <link rel="manifest" href="./manifest.json" />
-  <link rel="stylesheet" href="./styles.css?v=19" />
+  <link rel="stylesheet" href="./styles.css?v=20" />
 </head>
 <body>
   <!-- ========================================================================
@@ -219,7 +219,7 @@
       </div>
 
       <!-- Punto 20: Selector y creación de Árboles Familiares Vinculados -->
-      <div class="sidebar-section">
+      <div id="sidebar-trees-section" class="sidebar-section">
         <div class="sidebar-section-label">🌳 Árboles Familiares</div>
         <select id="sidebar-tree-selector" class="auth-select compact-select mb-2" aria-label="Seleccionar árbol familiar"></select>
         <button id="btn-open-new-tree-modal" class="sidebar-link-btn">
@@ -285,17 +285,31 @@
       </div>
 
       <div class="sidebar-section">
-        <div class="sidebar-section-label">📦 Código Abierto</div>
-        <a
-          href="https://github.com/vaniawer/veta-arbol-familiar"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="sidebar-link-btn"
-          style="text-decoration:none;"
-        >
-          <span>🐙 Ver proyecto en GitHub</span>
-          <span class="sa-arrow">↗</span>
-        </a>
+        <div class="sidebar-section-label">📦 Proyecto y Contacto</div>
+        <div class="sidebar-menu-links">
+          <a
+            id="sidebar-github-link"
+            href="https://github.com/vaniawer/veta-arbol-familiar"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="sidebar-link-btn"
+            style="text-decoration:none;"
+          >
+            <span>🐙 Ver proyecto en GitHub</span>
+            <span class="sa-arrow">↗</span>
+          </a>
+          <a
+            id="sidebar-contact-owner-link"
+            href="https://github.com/vaniawer/veta-arbol-familiar/issues"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="sidebar-link-btn"
+            style="text-decoration:none;"
+          >
+            <span>✉️ Contactar al propietario</span>
+            <span class="sa-arrow">↗</span>
+          </a>
+        </div>
       </div>
     </div>
   </aside>
@@ -578,13 +592,15 @@
             <option value="30" selected>⏳ 30 días (máx.)</option>
           </select>
           <div class="flex gap-1.5">
-            <select id="input-new-code-role" class="flex-1 border border-stone-300 rounded-lg px-2 py-1.5 text-xs bg-white">
-              <option value="Lector">👁️ Lector</option>
-              <option value="Co-editor">✍️ Co-editor</option>
+            <select id="input-new-code-role" class="flex-1 border border-stone-300 rounded-lg px-2 py-1.5 text-xs bg-white" title="Los códigos PIN otorgan acceso solo de lectura">
+              <option value="Lector">👁️ Solo Lector</option>
             </select>
             <button type="submit" class="icon-btn primary-icon-btn" title="Crear código familiar">➕</button>
           </div>
         </form>
+        <p class="text-[11px] text-stone-500 mt-1">
+          Los códigos PIN otorgan acceso solo de lectura al árbol actual (sin comentarios ni ediciones). Los Co-editores requieren cuenta de Google.
+        </p>
       </div>
     </div>
   </div>
@@ -1290,6 +1306,6 @@
   <!-- TOAST DE NOTIFICACIÓN -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./app.js?v=19"></script>
+  <script src="./app.js?v=20"></script>
 </body>
 </html>

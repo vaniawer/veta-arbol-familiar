@@ -59,6 +59,7 @@ PORT = int(os.environ.get("PORT", 8765))
 MAX_BODY_BYTES = 25 * 1024 * 1024  # 25 MB máximo para peticiones JSON
 MAX_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB máximo para carga binaria de video
 GITHUB_REPO_URL = "https://github.com/vaniawer/veta-arbol-familiar"
+WEB_COMPATIBLE_VIDEO_CODECS = {"h264", "vp8", "vp9", "av1"}
 DATA_LOCK = threading.RLock()
 OLLAMA_URL = (os.environ.get("OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_CONNECT_TIMEOUT = float(os.environ.get("OLLAMA_CONNECT_TIMEOUT") or "2.0")
@@ -76,6 +77,55 @@ HANDWRITING_OCR_PROMPT = (
 
 def get_gemini_api_key():
     return (os.environ.get("GEMINI_API_KEY") or "").strip()
+
+
+def get_project_contact_url():
+    """Devuelve la URL o correo de contacto del propietario del proyecto."""
+    val = (os.environ.get("PROJECT_CONTACT_URL") or "").strip()
+    if not val:
+        return f"{GITHUB_REPO_URL}/issues"
+    if "@" in val and "://" not in val and not val.lower().startswith("mailto:"):
+        return f"mailto:{val}"
+    if val.lower().startswith(("http://", "https://", "mailto:")):
+        return val
+    return f"{GITHUB_REPO_URL}/issues"
+
+
+def probe_video_codec(file_path):
+    """Detecta el códec de video con ffprobe sin transcodificar. Devuelve (codec, incompatible)."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin or not file_path:
+        return None, False
+    p = Path(file_path)
+    if not p.is_file():
+        return None, False
+    try:
+        res = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=codec_name",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(p),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=4,
+        )
+        if res.returncode != 0:
+            return None, False
+        lines = [ln.strip().lower() for ln in (res.stdout or "").splitlines() if ln.strip()]
+        if not lines:
+            return None, False
+        codec = lines[0]
+        return codec, (codec not in WEB_COMPATIBLE_VIDEO_CODECS)
+    except Exception:
+        return None, False
 
 
 def get_ollama_model():
@@ -251,9 +301,11 @@ def get_session_secret():
         return secret_bytes
 
 
-def make_session_token(user_id, display_name="", ttl_seconds=SESSION_TTL_SECONDS):
+def make_session_token(user_id, display_name="", ttl_seconds=SESSION_TTL_SECONDS, pin_tree_id=""):
     exp = int(time.time()) + max(60, int(ttl_seconds))
     payload_obj = {"u": str(user_id or "").strip().lower(), "n": str(display_name or "").strip(), "exp": exp}
+    if pin_tree_id:
+        payload_obj["t"] = normalize_tree_id(pin_tree_id)
     payload_bytes = json.dumps(payload_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     payload_b64 = base64.urlsafe_b64encode(payload_bytes).decode("ascii").rstrip("=")
     sig = hmac.new(get_session_secret(), payload_b64.encode("ascii"), hashlib.sha256).hexdigest()
@@ -277,7 +329,12 @@ def verify_session_token(token):
             return None
         if int(obj.get("exp", 0)) <= int(time.time()):
             return None
-        return {"u": str(obj["u"]).strip().lower(), "n": str(obj.get("n") or "").strip(), "exp": int(obj["exp"])}
+        return {
+            "u": str(obj["u"]).strip().lower(),
+            "n": str(obj.get("n") or "").strip(),
+            "exp": int(obj["exp"]),
+            "t": str(obj.get("t") or "").strip().lower(),
+        }
     except Exception:
         return None
 
@@ -734,7 +791,7 @@ def get_linked_tree_ids(data):
 
 def has_cross_tree_read_access(target_tree_id, user_email, trees_map=None):
     """Lectura cruzada en Solo Lectura únicamente si el árbol destino vinculó explícitamente el árbol del usuario."""
-    if not user_email:
+    if not user_email or str(user_email).strip().lower().startswith("codigo:"):
         return False
     tid = normalize_tree_id(target_tree_id)
     all_trees = trees_map if isinstance(trees_map, dict) else _load_all_trees_map()
@@ -770,7 +827,7 @@ def get_user_role(data, user_email):
         code_val = clean.split("codigo:", 1)[1].strip().upper()
         for c in meta.get("accessCodes", []):
             if (c.get("code") or "").strip().upper() == code_val and is_access_code_active(c):
-                return c.get("role") or "Lector"
+                return "Lector"
         return "No autorizado"
     if any(e.lower() == clean for e in meta.get("allowedEmails", [])):
         return "Lector"
@@ -2059,7 +2116,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         super().end_headers()
 
     def list_directory(self, path):
@@ -2115,6 +2172,18 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 return ts_user, ts_name
         return "", ""
 
+    def _get_session_pin_tree(self):
+        cookie_hdr = self.headers.get("Cookie") or ""
+        for part in cookie_hdr.split(";"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            if k.strip() == "__session":
+                parsed = verify_session_token(v.strip())
+                if parsed:
+                    return parsed.get("t") or ""
+        return ""
+
     def _require_session(self):
         user_email, _ = self._get_session_info()
         if not user_email:
@@ -2145,6 +2214,12 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         return True
 
     def _check_tree_read_access(self, data, tree_id, user_email, trees_map=None):
+        clean_user = str(user_email or "").strip().lower()
+        if clean_user.startswith("codigo:"):
+            pin_tree = self._get_session_pin_tree()
+            if pin_tree and normalize_tree_id(tree_id) != pin_tree:
+                return False, False
+            return (True, False) if is_user_directly_authorized(data, user_email) else (False, False)
         if is_user_directly_authorized(data, user_email):
             return True, False
         if has_cross_tree_read_access(tree_id, user_email, trees_map=trees_map):
@@ -2168,7 +2243,9 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         norm_req = "/" + str(raw_path or "").strip().lstrip("./")
         refs = upload_map.get(norm_req)
         if not refs:
-            return is_user_directly_authorized(all_trees.get("default") or {}, user_email)
+            clean_user = str(user_email or "").strip().lower()
+            fallback_tid = (self._get_session_pin_tree() or "default") if clean_user.startswith("codigo:") else "default"
+            return is_user_directly_authorized(all_trees.get(fallback_tid) or {}, user_email)
         for tid, requires_edit in refs:
             tdata = all_trees.get(tid)
             if not tdata:
@@ -2307,10 +2384,17 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 data = load_family_data("default")
 
             user_email, display_name = self._get_session_info()
-            if user_email and user_email.startswith("codigo:") and not is_user_directly_authorized(data, user_email):
-                if not has_cross_tree_read_access(tree_id, user_email):
+            pin_tree = self._get_session_pin_tree() if (user_email and user_email.startswith("codigo:")) else ""
+            if pin_tree and normalize_tree_id(tree_id) != pin_tree:
+                try:
+                    data = load_family_data(pin_tree)
+                    tree_id = pin_tree
+                except FileNotFoundError:
                     user_email = ""
                     display_name = ""
+            if user_email and user_email.startswith("codigo:") and not is_user_directly_authorized(data, user_email):
+                user_email = ""
+                display_name = ""
 
             role_val = None
             if user_email:
@@ -2348,6 +2432,11 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     "demoUsers": demo_users,
                     "googleClientId": get_google_client_id(),
                     "familyName": data.get("metadata", {}).get("familyName") or "Árbol Familiar",
+                    "githubRepoUrl": GITHUB_REPO_URL,
+                    "projectContactUrl": get_project_contact_url(),
+                    "isPinGuest": bool(user_email and user_email.startswith("codigo:")),
+                    "pinTreeId": pin_tree if (user_email and user_email.startswith("codigo:")) else "",
+                    "treeId": tree_id,
                 }
             )
 
@@ -2369,15 +2458,25 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 return
             trees_map = _load_all_trees_map()
             trees_out = []
+            is_pin_session = req_user.strip().lower().startswith("codigo:")
+            pin_tree = self._get_session_pin_tree() if is_pin_session else ""
             for entry in load_trees_index():
                 tid = entry.get("id", "default")
                 tdata = trees_map.get(tid)
                 if not tdata:
                     continue
-                direct = is_user_directly_authorized(tdata, req_user)
-                cross = False if direct else has_cross_tree_read_access(tid, req_user, trees_map=trees_map)
-                if not direct and not cross:
-                    continue
+                if is_pin_session:
+                    if pin_tree and normalize_tree_id(tid) != pin_tree:
+                        continue
+                    direct = is_user_directly_authorized(tdata, req_user)
+                    if not direct:
+                        continue
+                    cross = False
+                else:
+                    direct = is_user_directly_authorized(tdata, req_user)
+                    cross = False if direct else has_cross_tree_read_access(tid, req_user, trees_map=trees_map)
+                    if not direct and not cross:
+                        continue
                 role = get_user_role(tdata, req_user) if direct else "Lector"
                 trees_out.append(
                     {
@@ -2451,6 +2550,11 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             req_user = self._require_session()
             if not req_user:
                 return
+            if not is_google_user(req_user):
+                return self._send_json(
+                    {"ok": False, "error": "Los invitados con Código/PIN tienen acceso de solo lectura y no pueden acceder a sugerencias."},
+                    403,
+                )
             try:
                 tree_id = self._req_tree_id(qs=qs)
                 data = load_family_data(tree_id)
@@ -2812,12 +2916,12 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             rem_sec = max(60, int(code_remaining_seconds(found)))
             ttl = min(SESSION_TTL_SECONDS, rem_sec)
             session_id = f"codigo:{found['code'].strip().lower()}"
-            role = found.get("role") or "Lector"
+            role = "Lector"
             label = found.get("label") or "Código Familiar"
             expires_at = found.get("expiresAt") or ""
 
         _clear_pin_failures(ip)
-        token = make_session_token(session_id, display_name=name, ttl_seconds=ttl)
+        token = make_session_token(session_id, display_name=name, ttl_seconds=ttl, pin_tree_id=tree_id)
         return self._send_json(
             {
                 "ok": True,
@@ -2826,6 +2930,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 "role": role,
                 "label": label,
                 "expiresAt": expires_at,
+                "treeId": tree_id,
                 "theme": get_user_theme(session_id),
             },
             extra_headers=self._session_cookie_headers(token, max_age=ttl),
@@ -2843,6 +2948,12 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             if not allowed:
                 return self._send_json({"ok": False, "error": "No tienes acceso a este árbol familiar."}, 403)
             role = get_user_role(data, user_email)
+
+        if role not in ("Propietario", "Co-editor"):
+            return self._send_json(
+                {"ok": False, "error": "Solo editores y co-editores pueden usar OCR."},
+                403,
+            )
 
         if user_gemini_key:
             if role not in ("Propietario", "Co-editor"):
@@ -3575,6 +3686,8 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         youtube_upload=True,
         external_video_provider=None,
         external_video_id=None,
+        video_codec=None,
+        codec_incompatible=False,
     ):
         drive_root = data.get("metadata", {}).get(
             "driveRootFolder", "Mi Unidad / Archivo_Familiar"
@@ -3710,6 +3823,8 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             "approvalStatus": "pending" if needs_owner_approval else "approved",
             "drivePath": f"{drive_root}/Videos/{target_member['name']}/{title}.mp4",
             "sizeKB": 0 if (is_ext_gdrive or is_ext_yt) else (size_kb or 420),
+            "videoCodec": video_codec or None,
+            "codecIncompatible": bool(codec_incompatible),
             "uploadedBy": user_email,
             "description": description
             or (
@@ -3835,6 +3950,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
 
         local_url = f"./uploads/{subfolder}/{filename}"
         size_kb = max(1, round(received / 1024))
+        v_codec, v_incompat = probe_video_codec(file_path) if media_type == "video" else (None, False)
         with DATA_LOCK:
             data = load_family_data(tree_id)
             target_member = self._find_member_or_404(data, member_id)
@@ -3860,6 +3976,8 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 audio_target=audio_target,
                 target_letter=target_letter,
                 youtube_upload=youtube_upload,
+                video_codec=v_codec,
+                codec_incompatible=v_incompat,
             )
             save_family_data(data, tree_id)
             sanitized = sanitize_public_family_data(data, user_email)
@@ -3870,6 +3988,9 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     "member": find_member(sanitized, target_member["id"]) or target_member,
                     "pendingApprovals": data.get("pendingApprovals", []),
                     "historyLog": data.get("historyLog", []),
+                    "videoCodec": v_codec,
+                    "codecIncompatible": bool(v_incompat),
+                    "codecWarning": f"Códec no compatible ({v_codec})" if v_incompat else "",
                 }
             )
 
@@ -4064,11 +4185,14 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                         400,
                     )
                 local_url, size_kb = None, 0
+                v_codec, v_incompat = (None, False)
             else:
                 subfolder = "youtube_precarga" if youtube_upload else "drive_videos"
                 local_url, size_kb = save_data_url_file(data_url, subfolder, f"video-{member_id}")
                 if data_url and not local_url:
                     return self._send_json({"ok": False, "error": "Formato de video no permitido o inválido."}, 400)
+                saved_path = resolve_upload_path(local_url) if local_url else None
+                v_codec, v_incompat = probe_video_codec(saved_path) if saved_path else (None, False)
             status_vid = self._record_uploaded_media(
                 data,
                 target_member,
@@ -4082,6 +4206,8 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 youtube_upload=youtube_upload,
                 external_video_provider=ext_provider,
                 external_video_id=ext_vid_id,
+                video_codec=v_codec,
+                codec_incompatible=v_incompat,
             )
             save_family_data(data, tree_id)
             sanitized = sanitize_public_family_data(data, user_email)
@@ -4092,6 +4218,9 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     "member": find_member(sanitized, target_member["id"]) or target_member,
                     "pendingApprovals": data.get("pendingApprovals", []),
                     "historyLog": data.get("historyLog", []),
+                    "videoCodec": v_codec,
+                    "codecIncompatible": bool(v_incompat),
+                    "codecWarning": f"Códec no compatible ({v_codec})" if v_incompat else "",
                 }
             )
 
@@ -4423,6 +4552,14 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
 
         sess_email, sess_display = self._get_session_info()
         real_user = sess_email or user_email
+        if not is_google_user(real_user):
+            return self._send_json(
+                {
+                    "ok": False,
+                    "error": "Los invitados con Código/PIN tienen acceso de solo lectura y no pueden dejar comentarios ni sugerencias.",
+                },
+                403,
+            )
         author_role = "Lector" if cross_ro else get_user_role(data, real_user)
         if author_role == "No autorizado":
             author_role = "Lector"
@@ -4533,8 +4670,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         else:
             new_code = (body.get("code") or "").strip().upper()
             label = (body.get("label") or "Familiar sin Google").strip()
-            raw_role = str(body.get("role") or "Lector").strip()
-            target_role = "Co-editor" if (raw_role == "Co-editor" and role == "Propietario") else "Lector"
+            target_role = "Lector"
             try:
                 days = max(1, min(30, int(body.get("days", 30))))
             except (TypeError, ValueError):

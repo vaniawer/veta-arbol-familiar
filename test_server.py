@@ -1608,21 +1608,33 @@ class FamilyTreeServerTests(unittest.TestCase):
                     self.assertEqual(ctx_badgen.exception.code, 400)
                     ctx_badgen.exception.close()
 
-                    # === P31: Sugerencia registra identidad real de sesión (Google y PIN) ===
+                    # === P31: Sugerencia solo para cuentas Google (PIN bloqueado con 403) ===
                     post_json(
                         "/api/family/access-codes",
                         {"action": "create", "code": "TIA-MARTA", "label": "Tía Marta", "role": "Lector", "days": 7},
                         cookie_hdr=owner_ck,
                     )
-                    pin_cmt = post_json(
+                    pin_ck_p31 = _auth_cookie("codigo:tia-marta", name="Marta")
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_pin_cmt:
+                        post_json(
+                            "/api/family/comments",
+                            {"authorName": "Marta", "memberId": "abuelo-pat", "category": "Sugerencia", "message": "Dato"},
+                            cookie_hdr=pin_ck_p31,
+                        )
+                    self.assertEqual(ctx_pin_cmt.exception.code, 403)
+                    ctx_pin_cmt.exception.close()
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_pin_get_cmt:
+                        get_json("/api/family/comments", cookie_hdr=pin_ck_p31)
+                    self.assertEqual(ctx_pin_get_cmt.exception.code, 403)
+                    ctx_pin_get_cmt.exception.close()
+
+                    google_cmt = post_json(
                         "/api/family/comments",
-                        {"authorName": "Nombre Editable", "memberId": "abuelo-pat", "category": "Sugerencia", "message": "Dato"},
-                        cookie_hdr=_auth_cookie("codigo:tia-marta", name="Marta"),
+                        {"authorName": "Lucía", "memberId": "abuelo-pat", "category": "Sugerencia", "message": "Dato Google"},
+                        cookie_hdr=_auth_cookie("lucia.alvarez@gmail.com", name="Lucía"),
                     )
-                    self.assertEqual(pin_cmt["comment"]["authorName"], "Nombre Editable")
-                    self.assertEqual(pin_cmt["comment"]["authMethod"], "pin")
-                    self.assertEqual(pin_cmt["comment"]["sessionIdentity"], "TIA-MARTA")
-                    self.assertIn("TIA-MARTA", pin_cmt["comment"]["sessionLabel"])
+                    self.assertEqual(google_cmt["comment"]["authMethod"], "google")
+                    self.assertEqual(google_cmt["comment"]["sessionIdentity"], "lucia.alvarez@gmail.com")
 
                     # === P32: Temas del lienzo privados por usuario ===
                     post_json(
@@ -2250,6 +2262,149 @@ class FamilyTreeServerTests(unittest.TestCase):
                         cookie_hdr=owner_ck,
                     )
                     self.assertEqual(app_ok["createdTree"]["name"], "Familia Aprobada")
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+
+    def test_arreglos_menores_osm_codec_pin_isolation_and_contact(self):
+        """Arreglos menores: Referrer-Policy para OSM, aviso de códec, PIN solo Lector aislado a 1 árbol sin comentarios y contacto."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            tmp_state = tmp_path / "familia_estado.json"
+            tmp_uploads = tmp_path / "uploads"
+
+            with mock.patch.object(server, "STATE_FILE", tmp_state), mock.patch.object(
+                server, "UPLOADS_DIR", tmp_uploads
+            ), mock.patch.object(server, "PUBLIC_DIR", tmp_path):
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FamilyTreeHandler)
+                port = httpd.server_address[1]
+                th = threading.Thread(target=httpd.serve_forever, daemon=True)
+                th.start()
+                base_url = f"http://127.0.0.1:{port}"
+
+                def get_json(path, cookie_hdr=None):
+                    hdrs = {"Cookie": cookie_hdr} if cookie_hdr else {}
+                    req = urllib.request.Request(f"{base_url}{path}", headers=hdrs)
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                def post_json(path, payload, cookie_hdr=None):
+                    hdrs = {"Content-Type": "application/json"}
+                    if cookie_hdr:
+                        hdrs["Cookie"] = cookie_hdr
+                    req = urllib.request.Request(
+                        f"{base_url}{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=hdrs,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                owner_ck = _auth_cookie("martin.alvarez@gmail.com")
+                try:
+                    # 1. Referrer-Policy compatible con tiles de OpenStreetMap + projectContactUrl
+                    (tmp_path / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+                    req_idx = urllib.request.Request(f"{base_url}/", method="HEAD")
+                    with urllib.request.urlopen(req_idx, timeout=5) as r_idx:
+                        self.assertEqual((r_idx.headers.get("Referrer-Policy") or "").lower(), "strict-origin-when-cross-origin")
+
+                    me_def = get_json("/api/session/me")
+                    self.assertIn("github.com/vaniawer/veta-arbol-familiar/issues", me_def.get("projectContactUrl", ""))
+                    with mock.patch.dict(os.environ, {"PROJECT_CONTACT_URL": "contacto@ejemplo.org"}):
+                        me_mail = get_json("/api/session/me")
+                        self.assertEqual(me_mail.get("projectContactUrl"), "mailto:contacto@ejemplo.org")
+
+                    # 2. Detección de códec incompatible con ffprobe mockeado (sin transcodificación)
+                    with mock.patch.object(server, "probe_video_codec", return_value=("mpeg4", True)):
+                        mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+                        req_vid = urllib.request.Request(
+                            f"{base_url}/api/family/upload-file?treeId=default&memberId=abuelo-pat&mediaType=video&title=DivXClip&date=2026&fileName=divx.mp4&mimeType=video/mp4&youtubeUpload=0",
+                            data=mp4_bytes,
+                            headers={"Content-Type": "video/mp4", "Cookie": owner_ck},
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(req_vid, timeout=5) as r_vid:
+                            vid_res = json.loads(r_vid.read().decode("utf-8"))
+                        self.assertTrue(vid_res.get("codecIncompatible"))
+                        self.assertEqual(vid_res.get("videoCodec"), "mpeg4")
+                        self.assertIn("mpeg4", vid_res.get("codecWarning", ""))
+
+                    # 3. PIN nunca puede ser Co-editor (ni al crearse ni heredado en JSON)
+                    mk_code = post_json(
+                        "/api/family/access-codes",
+                        {"action": "create", "code": "SOLO-LECTOR", "label": "Invitado", "role": "Co-editor", "days": 7},
+                        cookie_hdr=owner_ck,
+                    )
+                    created = [c for c in mk_code["accessCodes"] if c["code"] == "SOLO-LECTOR"][0]
+                    self.assertEqual(created["role"], "Lector")
+
+                    st = json.loads(tmp_state.read_text(encoding="utf-8"))
+                    st["metadata"]["accessCodes"].append(
+                        {
+                            "code": "LEGADO-CO",
+                            "label": "Legado",
+                            "role": "Co-editor",
+                            "expiresAt": server.compute_code_expiry_str(7),
+                        }
+                    )
+                    tmp_state.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+
+                    # 4. Aislamiento estricto de árbol para PIN y bloqueo de comentarios
+                    sec = post_json(
+                        "/api/trees",
+                        {"name": "Familia Secundaria", "founderName": "Ana", "founderBirthYear": "1955"},
+                        cookie_hdr=owner_ck,
+                    )
+                    sec_id = sec["tree"]["id"]
+                    post_json(
+                        "/api/family/link-tree",
+                        {"memberId": "abuelo-pat", "targetTreeId": sec_id, "relationNote": "Vínculo"},
+                        cookie_hdr=owner_ck,
+                    )
+                    post_json(
+                        "/api/family/access-codes",
+                        {"treeId": sec_id, "action": "create", "code": "SOLO-LECTOR", "label": "Mismo PIN", "days": 7},
+                        cookie_hdr=owner_ck,
+                    )
+
+                    req_auth = urllib.request.Request(
+                        f"{base_url}/api/family/auth-code",
+                        data=json.dumps({"treeId": "default", "code": "LEGADO-CO", "name": "Inv"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_auth, timeout=5) as r_auth:
+                        auth_res = json.loads(r_auth.read().decode("utf-8"))
+                        pin_cookie = (r_auth.headers.get("Set-Cookie") or "").split(";", 1)[0]
+                    self.assertEqual(auth_res["role"], "Lector")
+                    self.assertEqual(auth_res["treeId"], "default")
+
+                    trees_pin = get_json("/api/trees", cookie_hdr=pin_cookie)
+                    self.assertEqual([t["id"] for t in trees_pin["trees"]], ["default"])
+
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_sec:
+                        get_json(f"/api/family?treeId={sec_id}", cookie_hdr=pin_cookie)
+                    self.assertEqual(ctx_sec.exception.code, 403)
+                    ctx_sec.exception.close()
+
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_edit:
+                        post_json(
+                            "/api/family/member",
+                            {"member": {"id": "no-pin", "name": "No", "role": "X", "generation": 1, "birthYear": "1980"}},
+                            cookie_hdr=pin_cookie,
+                        )
+                    self.assertEqual(ctx_edit.exception.code, 403)
+                    ctx_edit.exception.close()
+
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_cmt:
+                        post_json(
+                            "/api/family/comments",
+                            {"authorName": "Inv", "memberId": "abuelo-pat", "category": "Sugerencia", "message": "Hola"},
+                            cookie_hdr=pin_cookie,
+                        )
+                    self.assertEqual(ctx_cmt.exception.code, 403)
+                    ctx_cmt.exception.close()
                 finally:
                     httpd.shutdown()
                     httpd.server_close()

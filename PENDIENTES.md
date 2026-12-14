@@ -429,3 +429,43 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 - **Descripción:** Agregar acceso directo al repositorio oficial en GitHub al final del menú lateral principal (`#sidebar-menu`).
 - **Archivos involucrados:**
   - `public/index.html`, `public/sw.js` (`v19`)
+
+---
+
+## 43. Fix OpenStreetMap 403 en el mapa interactivo de localidades
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Cambiar `Referrer-Policy` a `strict-origin-when-cross-origin` y actualizar la URL de tiles de Leaflet a `https://tile.openstreetmap.org/{z}/{x}/{y}.png` para cumplir con la política de uso de OpenStreetMap y evitar el error `403`.
+- **Archivos involucrados:**
+  - `server.py` (`FamilyTreeHandler.end_headers()`), `public/app.js` (`initPlacePickerEvents()`)
+
+---
+
+## 44. Aviso de códec de video no compatible sin transcodificación en el servidor
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Detectar códecs de video no compatibles con navegadores (`mpeg4`, etc.) usando `ffprobe` al subir (y evento `error`/metadata en el reproductor del cliente) para mostrar un aviso corto exclusivo a Propietario y Co-editores, sin consumir recursos de CPU transcodificando en el servidor.
+- **Archivos involucrados:**
+  - `server.py` (`probe_video_codec()`, `_handle_post_upload_file()`, `_post_upload()`), `public/app.js` (`renderMemberVideos()`, `processUploadQueue()`), `public/styles.css`
+
+---
+
+## 45. Restricciones estrictas para invitados por Código/PIN
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Limitar los códigos PIN únicamente al rol **Solo Lector** (sin posibilidad de crear PINs de Co-editor), bloquear comentarios/sugerencias y OCR para invitados por PIN (tanto en backend como ocultando botones en interfaz) y aislar la sesión PIN exclusivamente al árbol al que fue invitado (sin acceso a otros árboles ni enlaces cruzados).
+- **Archivos involucrados:**
+  - `server.py` (`make_session_token()`, `get_user_role()`, `has_cross_tree_read_access()`, `_check_tree_read_access()`, `_post_access_codes()`, `_post_comments_create()`, `GET /api/trees`, `GET /api/session/me`), `public/index.html`, `public/app.js`, `test_server.py`
+
+---
+
+## 46. Contacto con el propietario del proyecto en el panel lateral
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Agregar un acceso de contacto con el propietario del proyecto original en la sección inferior del menú lateral (`#sidebar-contact-owner-link`), configurable mediante `PROJECT_CONTACT_URL` en `.env` (con fallback a Issues de GitHub).
+- **Archivos involucrados:**
+  - `server.py` (`get_project_contact_url()`, `GET /api/session/me`), `.env.example`, `public/index.html`, `public/app.js`
+
+---
+
+## 47. Reubicación del indicador de cola de carga arriba del minimapa
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Mover `#upload-queue-widget` justo encima de `.minimap-card` con su mismo ancho (`165px` en escritorio) para evitar solapamiento visual.
+- **Archivos involucrados:**
+  - `public/styles.css`, `public/app.js`, `public/index.html`, `public/sw.js` (`v20`)

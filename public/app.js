@@ -294,6 +294,10 @@ function isCurrentUserGoogle() {
   return Boolean(email && email.includes("@") && !email.startsWith("codigo:"));
 }
 
+function isCurrentUserPin() {
+  return (state.currentUserEmail || "").trim().toLowerCase().startsWith("codigo:");
+}
+
 function isFutureBirthDate(rawVal) {
   const text = String(rawVal || "").trim();
   if (!text) return false;
@@ -412,9 +416,7 @@ function canCurrentUserEdit() {
   if (email === meta.ownerEmail.toLowerCase()) return true;
   if (meta.coEditors.some((ce) => ce.toLowerCase() === email)) return true;
   if (email.startsWith("codigo:")) {
-    const codeVal = email.split("codigo:")[1].trim().toUpperCase();
-    const found = (meta.accessCodes || []).find((c) => (c.code || "").toUpperCase() === codeVal);
-    return found ? found.role === "Co-editor" : state.currentAccessRole === "Co-editor";
+    return false;
   }
   return false;
 }
@@ -425,10 +427,7 @@ function getUserRoleLabel(email) {
   if (clean === meta.ownerEmail.toLowerCase()) return "👑 Propietario";
   if (meta.coEditors.some((ce) => ce.toLowerCase() === clean)) return "✍️ Co-editor";
   if (clean.startsWith("codigo:")) {
-    const codeVal = clean.split("codigo:")[1].trim().toUpperCase();
-    const found = (meta.accessCodes || []).find((c) => (c.code || "").toUpperCase() === codeVal);
-    const r = found?.role || state.currentAccessRole || "Lector";
-    return r === "Co-editor" ? "✍️ Co-editor (PIN)" : "👁️ Lector (PIN)";
+    return "👁️ Lector (PIN)";
   }
   return "👁️ Lector";
 }
@@ -488,6 +487,12 @@ function updateRoleUI() {
   if (quickSwitchWrap) quickSwitchWrap.classList.toggle("hidden", !(canEdit && state.demoLoginEnabled));
   if (drawerEditBox) drawerEditBox.classList.toggle("hidden", !canEdit);
   if (touchModeBtn) touchModeBtn.classList.toggle("hidden", !canEdit);
+
+  const isPin = isCurrentUserPin();
+  document.getElementById("btn-quick-comment")?.classList.toggle("hidden", isPin);
+  document.getElementById("btn-drawer-suggest-comment")?.classList.toggle("hidden", isPin);
+  document.getElementById("btn-open-submit-comment")?.classList.toggle("hidden", isPin);
+  document.getElementById("sidebar-trees-section")?.classList.toggle("hidden", isPin);
 
   const pendingCount = (state.pendingApprovals || []).length;
   const pendingComments = (state.readerComments || []).filter((c) => c.status !== "resolved").length;
@@ -1847,12 +1852,14 @@ function renderFamilyRelationshipChips(member) {
     });
 
   const linkedTrees = member.linkedTrees || [];
-  const linkedHTML = linkedTrees
-    .map(
-      (lt) =>
-        `<button class="rel-chip chip-current" data-jump-tree="${escapeHTML(lt.treeId)}" data-jump-member="${escapeHTML(lt.targetMemberId || "")}" title="${escapeHTML(lt.relationNote || "Ir al árbol vinculado")}">🌳 Ir a: ${escapeHTML(lt.treeName || lt.treeId)} →</button>`
-    )
-    .join("");
+  const linkedHTML = isCurrentUserPin()
+    ? ""
+    : linkedTrees
+        .map(
+          (lt) =>
+            `<button class="rel-chip chip-current" data-jump-tree="${escapeHTML(lt.treeId)}" data-jump-member="${escapeHTML(lt.targetMemberId || "")}" title="${escapeHTML(lt.relationNote || "Ir al árbol vinculado")}">🌳 Ir a: ${escapeHTML(lt.treeName || lt.treeId)} →</button>`
+        )
+        .join("");
   const linkActionBtn =
     canCurrentUserEdit() && state.availableTrees.length > 1
       ? `<button class="rel-chip" id="btn-open-link-tree-for-member" title="Vincular este familiar con otro árbol familiar">🔗 + Vincular otro árbol</button>`
@@ -2369,9 +2376,13 @@ function renderMemberPhotos(member) {
                   🔍 Ver / Zoom
                 </button>
                 <div class="flex items-center gap-1">
-                  <button type="button" class="btn-ghost text-[11px] py-1 px-2" data-edit-photo="${escapeHTML(ph.id)}">
+                  ${
+                    canCurrentUserEdit() || !isCurrentUserPin()
+                      ? `<button type="button" class="btn-ghost text-[11px] py-1 px-2" data-edit-photo="${escapeHTML(ph.id)}">
                     ✏️ Info
-                  </button>
+                  </button>`
+                      : ""
+                  }
                   ${
                     canCurrentUserEdit()
                       ? `<button type="button" class="btn-ghost text-[11px] py-1 px-2 text-red-700" data-delete-photo="${escapeHTML(ph.id)}" title="Eliminar fotografía">🗑️</button>`
@@ -2509,6 +2520,8 @@ function openPhotoLightbox(memberId, photoId, openEditor = false) {
 
   const btnEditInfo = document.getElementById("btn-lightbox-edit-info");
   if (btnEditInfo) {
+    const showEditOrSuggest = canCurrentUserEdit() || !isCurrentUserPin();
+    btnEditInfo.classList.toggle("hidden", !showEditOrSuggest);
     btnEditInfo.textContent = canCurrentUserEdit()
       ? "✏️ Añadir/modificar información"
       : "💬 Sugerir información de esta foto";
@@ -2771,6 +2784,10 @@ function renderMemberVideos(member) {
               </div>
             `;
           } else if (v.videoUrl) {
+            const codecLabel = v.videoCodec ? ` (${escapeHTML(v.videoCodec)})` : "";
+            const codecWarnHTML = canCurrentUserEdit()
+              ? `<div class="codec-warning-note ${v.codecIncompatible ? "" : "hidden"}" id="vcodec-warn-${escapeHTML(v.id)}">⚠️ Códec no compatible con navegadores${codecLabel}. Convertilo a MP4 (H.264) o enlazalo desde Drive/YouTube.</div>`
+              : "";
             videoPlayerBody = connInfo.isMobileOrConstrained
               ? `
                 ${mobileWarnHTML}
@@ -2782,8 +2799,9 @@ function renderMemberVideos(member) {
                     ▶ Cargar video (${sizeMb || "?"} MB)
                   </button>
                 </div>
+                ${codecWarnHTML}
               `
-              : `<video src="${escapeHTML(v.videoUrl)}" controls preload="none" playsinline style="width:100%;max-height:220px;background:#000;"></video>`;
+              : `<video data-local-video-id="${escapeHTML(v.id)}" src="${escapeHTML(v.videoUrl)}" controls preload="none" playsinline style="width:100%;max-height:220px;background:#000;"></video>${codecWarnHTML}`;
           } else {
             videoPlayerBody = `
               <div class="video-screen" id="vscreen-${escapeHTML(v.id)}">
@@ -2841,13 +2859,33 @@ function renderMemberVideos(member) {
     });
   });
 
+  const bindVideoCodecCheck = (videoEl, vidId) => {
+    if (!videoEl || !canCurrentUserEdit()) return;
+    const showWarn = () => {
+      const warnEl = document.getElementById(`vcodec-warn-${vidId}`);
+      if (warnEl) warnEl.classList.remove("hidden");
+    };
+    videoEl.addEventListener("error", showWarn);
+    videoEl.addEventListener("loadedmetadata", () => {
+      if (videoEl.videoWidth === 0 && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+        showWarn();
+      }
+    });
+  };
+
+  container.querySelectorAll("video[data-local-video-id]").forEach((vidEl) => {
+    bindVideoCodecCheck(vidEl, vidEl.dataset.localVideoId);
+  });
+
   container.querySelectorAll("[data-load-local-video]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const vidId = btn.dataset.loadLocalVideo;
       const src = btn.dataset.localSrc;
       const screen = document.getElementById(`vscreen-${vidId}`);
       if (screen && src) {
-        screen.outerHTML = `<video src="${escapeHTML(src)}" controls autoplay playsinline style="width:100%;max-height:220px;background:#000;"></video>`;
+        screen.outerHTML = `<video data-local-video-id="${escapeHTML(vidId)}" src="${escapeHTML(src)}" controls autoplay playsinline style="width:100%;max-height:220px;background:#000;"></video>`;
+        const newVid = container.querySelector(`video[data-local-video-id="${vidId}"]`);
+        bindVideoCodecCheck(newVid, vidId);
       }
     });
   });
@@ -3478,6 +3516,19 @@ async function initSessionAndLoadTree() {
     state.demoUsers = Array.isArray(json.demoUsers) ? json.demoUsers : [];
     state.googleClientId = json.googleClientId || "";
 
+    const contactLink = document.getElementById("sidebar-contact-owner-link");
+    if (contactLink && json.projectContactUrl) {
+      contactLink.href = json.projectContactUrl;
+      if (json.projectContactUrl.startsWith("mailto:")) {
+        contactLink.removeAttribute("target");
+        contactLink.removeAttribute("rel");
+      }
+    }
+    const ghLink = document.getElementById("sidebar-github-link");
+    if (ghLink && json.githubRepoUrl) {
+      ghLink.href = json.githubRepoUrl;
+    }
+
     const authTitle = document.querySelector("#auth-modal h1");
     if (authTitle && json.familyName) authTitle.textContent = json.familyName;
 
@@ -3515,6 +3566,9 @@ async function initSessionAndLoadTree() {
       state.currentUserEmail = json.userEmail;
       state.currentDisplayName = json.displayName || "";
       state.currentAccessRole = json.role || null;
+      if (json.isPinGuest && json.pinTreeId) {
+        state.currentTreeId = json.pinTreeId;
+      }
       loadCanvasThemeForCurrentUser(json.theme || null);
       document.getElementById("auth-modal")?.classList.add("hidden");
       btnLogout?.classList.remove("hidden");
@@ -3922,7 +3976,7 @@ function setupPermissionsModal() {
     if (!canCurrentUserEdit() || !validateFormVisibly(formAccessCode)) return;
     const label = document.getElementById("input-new-code-label").value.trim();
     const code = document.getElementById("input-new-code-pin").value.trim().toUpperCase();
-    const role = document.getElementById("input-new-code-role").value;
+    const role = "Lector";
     const days = Number(document.getElementById("input-new-code-days")?.value || 30);
 
     const json = await apiPost("/api/family/access-codes", { action: "create", code, label, role, days });
@@ -4171,7 +4225,7 @@ function renderPermissionsModalContent() {
           (c) => `
           <div class="perm-item">
             <div class="perm-email-cell">
-              🔑 <strong>${escapeHTML(c.code)}</strong> · <span class="text-xs text-stone-600">${escapeHTML(c.label)} (${escapeHTML(c.role)})</span>
+              🔑 <strong>${escapeHTML(c.code)}</strong> · <span class="text-xs text-stone-600">${escapeHTML(c.label)} (Solo Lector)</span>
               ${c.expiresAt ? `<div class="text-[11px] text-amber-800 mt-0.5">⏳ Vence: ${escapeHTML(c.expiresAt)}</div>` : ""}
             </div>
             <div class="perm-icon-actions">
@@ -4186,7 +4240,10 @@ function renderPermissionsModalContent() {
       codesList.querySelectorAll("[data-copy-code]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const code = btn.dataset.copyCode;
-          const url = `${window.location.origin}/?codigo=${encodeURIComponent(code)}`;
+          const treePrefix = state.currentTreeId && state.currentTreeId !== "default"
+            ? `tree=${encodeURIComponent(state.currentTreeId)}&`
+            : "";
+          const url = `${window.location.origin}/?${treePrefix}codigo=${encodeURIComponent(code)}`;
           navigator.clipboard?.writeText(`Entrá al Árbol Familiar con este enlace o usando el código ${code}: ${url}`).catch(() => {});
           showToast(`📋 Enlace con código ${code} copiado`);
         });
@@ -5109,8 +5166,8 @@ function renderUploadQueueWidget() {
   }
   widget.classList.remove("hidden");
   widget.innerHTML =
-    `<div class="text-xs font-bold text-stone-800 flex items-center justify-between">
-       <span>📤 Cola de subida (${state.uploadQueue.length})</span>
+    `<div class="text-[11px] font-bold text-stone-800 flex items-center justify-between">
+       <span>📤 Subida (${state.uploadQueue.length})</span>
      </div>` +
     state.uploadQueue
       .map((item) => {
@@ -5217,9 +5274,11 @@ async function processUploadQueue() {
           openMemberDrawer(nextItem.memberId);
         }
         showToast(
-          json.status === "pending_approval"
-            ? `⏳ '${nextItem.title}' subido: esperando aprobación del Propietario`
-            : `✅ '${nextItem.title}' guardado correctamente`
+          json.codecWarning
+            ? `⚠️ '${nextItem.title}' guardado, pero ${json.codecWarning} (puede no verse en navegadores).`
+            : json.status === "pending_approval"
+              ? `⏳ '${nextItem.title}' subido: esperando aprobación del Propietario`
+              : `✅ '${nextItem.title}' guardado correctamente`
         );
       } catch (err) {
         nextItem.status = "error";
@@ -5646,6 +5705,7 @@ function openOcrReviewModal(memberId, letterId) {
    MODAL 7 & 8: COMENTARIOS Y SUGERENCIAS DE LECTORES (PUNTO 6)
    ========================================================================== */
 function openSubmitCommentModal(presetMemberId = "", opts = {}) {
+  if (isCurrentUserPin()) return;
   const modal = document.getElementById("modal-submit-comment");
   const form = document.getElementById("form-submit-comment");
   const select = document.getElementById("comment-member-select");
@@ -6100,9 +6160,9 @@ function initPlacePickerEvents() {
       await loadLeafletAssets();
       if (!state.placeMap && window.L) {
         state.placeMap = window.L.map("place-map-canvas").setView([-34.6037, -58.3816], 4);
-        window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-          maxZoom: 18,
-          attribution: "&copy; OpenStreetMap"
+        window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          maxZoom: 19,
+          attribution: "&copy; OpenStreetMap contributors"
         }).addTo(state.placeMap);
         state.placeMap.on("click", async (ev) => {
           const { lat, lng } = ev.latlng;
