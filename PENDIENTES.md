@@ -477,3 +477,11 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 - **Descripción:** Simplificar el selector a 2 voces claras (**Masculina** / **Femenina**) usando `edge-tts` (`es-AR-TomasNeural` / `es-AR-ElenaNeural`) con caché en memoria y fallback afinado en `espeak-ng` (`es-419+m3` / `es-419+f4`). Corregir la doble reproducción en `playSpanishAudioWithFallback()` y precargar `#member-voice-select` al editar familiares.
 - **Archivos involucrados:**
   - `server.py` (`synthesize_tts_audio()`, `_find_edge_tts_bin()`, `GET /api/tts`), `public/index.html`, `public/app.js`, `public/sw.js` (`v21`), `test_server.py`
+
+---
+
+## 49. Servicio `systemd` resiliente con watchdog, limpieza al arranque y reintento de subidas
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Configurar servicio `systemd` con `Type=notify`, `WatchdogSec=45`, `KillMode=control-group`, `PrivateTmp=true`, `MemoryMax=512M` y `Restart=always`; limpiar archivos residuales (`*.tmp`, `.uploading-*`) y cachés en memoria al arrancar; escribir subidas binarias de forma atómica y reintentar automáticamente subidas pendientes ante reconexiones.
+- **Archivos involucrados:**
+  - `server.py` (`cleanup_stale_temp_files()`, `sd_notify()`, `start_systemd_watchdog()`, `_handle_post_upload_file()`), `deploy/arbol-familiar.service.example`, `public/app.js`, `public/index.html`, `public/sw.js` (`v22`), `test_server.py`

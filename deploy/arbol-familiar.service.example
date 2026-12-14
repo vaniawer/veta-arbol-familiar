@@ -2,15 +2,21 @@
 Description=Arbol Familiar Interactivo (servidor web local)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+Type=notify
 User=<TU_USUARIO>
 WorkingDirectory=<RUTA_REPO>
 EnvironmentFile=<RUTA_REPO>/.env
 ExecStart=/usr/bin/python3 <RUTA_REPO>/server.py
 Restart=always
-RestartSec=2
+RestartSec=3
+WatchdogSec=45
+TimeoutStopSec=15
+KillMode=control-group
+MemoryMax=512M
+PrivateTmp=true
 NoNewPrivileges=true
 
 [Install]

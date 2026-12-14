@@ -5202,11 +5202,39 @@ function renderUploadQueueWidget() {
             <div class="upload-queue-track">
               <div class="upload-queue-fill" style="width:${Math.max(0, Math.min(100, item.progress))}%"></div>
             </div>
-            ${item.error ? `<div class="text-[11px] text-red-700">${escapeHTML(item.error)}</div>` : ""}
+            ${item.error ? `<div class="text-[10px] text-red-700 leading-tight">${escapeHTML(item.error)}</div>` : ""}
+            ${
+              item.status === "error"
+                ? `<div class="flex gap-1 mt-0.5">
+                     <button type="button" class="btn-secondary text-[10px] py-0.5 px-1.5" data-retry-upload="${escapeHTML(item.id)}">↻ Reintentar</button>
+                     <button type="button" class="btn-ghost text-[10px] py-0.5 px-1.5" data-dismiss-upload="${escapeHTML(item.id)}">✕</button>
+                   </div>`
+                : ""
+            }
           </div>
         `;
       })
       .join("");
+
+  widget.querySelectorAll("[data-retry-upload]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = state.uploadQueue.find((it) => it.id === btn.dataset.retryUpload);
+      if (!target) return;
+      target.status = "queued";
+      target.retries = 0;
+      target.progress = 0;
+      target.error = "";
+      renderUploadQueueWidget();
+      processUploadQueue();
+    });
+  });
+
+  widget.querySelectorAll("[data-dismiss-upload]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.uploadQueue = state.uploadQueue.filter((it) => it.id !== btn.dataset.dismissUpload);
+      renderUploadQueueWidget();
+    });
+  });
 }
 
 function sendUploadViaXhr(url, bodyOrFile, onProgress) {
@@ -5230,13 +5258,25 @@ function sendUploadViaXhr(url, bodyOrFile, onProgress) {
         if (xhr.status >= 200 && xhr.status < 300 && parsed.ok) {
           resolve(parsed);
         } else {
-          reject(new Error(parsed.error || `Error ${xhr.status}`));
+          const err = new Error(parsed.error || `Error ${xhr.status}`);
+          if (xhr.status === 0 || xhr.status === 502 || xhr.status === 503 || xhr.status === 504) {
+            err.retryable = true;
+          }
+          reject(err);
         }
       } catch (_) {
-        reject(new Error(`Respuesta inválida (${xhr.status})`));
+        const err = new Error(`Respuesta inválida (${xhr.status})`);
+        if (xhr.status === 0 || xhr.status === 502 || xhr.status === 503 || xhr.status === 504) {
+          err.retryable = true;
+        }
+        reject(err);
       }
     };
-    xhr.onerror = () => reject(new Error("Error de red al subir el archivo."));
+    xhr.onerror = () => {
+      const err = new Error("Error de red al subir el archivo.");
+      err.retryable = true;
+      reject(err);
+    };
     xhr.onabort = () => reject(new Error("Subida cancelada."));
     xhr.send(bodyOrFile);
   });
@@ -5284,6 +5324,7 @@ async function processUploadQueue() {
         }
         nextItem.status = "done";
         nextItem.progress = 100;
+        nextItem.error = "";
         if (json.member) {
           const idx = state.members.findIndex((m) => m.id === nextItem.memberId);
           if (idx !== -1) state.members[idx] = json.member;
@@ -5302,6 +5343,15 @@ async function processUploadQueue() {
               : `✅ '${nextItem.title}' guardado correctamente`
         );
       } catch (err) {
+        if (err && err.retryable && (nextItem.retries || 0) < 4) {
+          nextItem.retries = (nextItem.retries || 0) + 1;
+          nextItem.status = "queued";
+          nextItem.progress = 0;
+          nextItem.error = `Reconectando con el servidor (${nextItem.retries}/4)...`;
+          renderUploadQueueWidget();
+          await new Promise((r) => setTimeout(r, 3500));
+          continue;
+        }
         nextItem.status = "error";
         nextItem.error = err.message || "No se pudo subir";
         showToast(`⚠️ Error subiendo '${nextItem.title}': ${nextItem.error}`);
@@ -5311,7 +5361,9 @@ async function processUploadQueue() {
   } finally {
     state.uploadQueueRunning = false;
     setTimeout(() => {
-      state.uploadQueue = state.uploadQueue.filter((it) => it.status === "queued" || it.status === "uploading");
+      state.uploadQueue = state.uploadQueue.filter(
+        (it) => it.status === "queued" || it.status === "uploading" || it.status === "error"
+      );
       renderUploadQueueWidget();
     }, 3500);
   }

@@ -2493,6 +2493,46 @@ class FamilyTreeServerTests(unittest.TestCase):
                     httpd.shutdown()
                     httpd.server_close()
 
+    def test_startup_cleanup_and_systemd_notify(self):
+        """Limpieza de temporales al arranque (.tmp y .uploading-*) y notificación UNIX a systemd."""
+        import socket as _sock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            tmp_state = tmp_path / "familia_estado.json"
+            tmp_state.write_text("{}", encoding="utf-8")
+            stale_tmp = tmp_path / "familia_estado.json.tmp"
+            stale_tmp.write_text("parcial", encoding="utf-8")
+
+            up_dir = tmp_path / "uploads" / "drive_videos"
+            up_dir.mkdir(parents=True)
+            stale_up = up_dir / ".uploading-video-123.mp4"
+            stale_up.write_bytes(b"parcial")
+            good_up = up_dir / "ok.mp4"
+            good_up.write_bytes(b"completo")
+
+            server._TTS_CACHE[("hola", "m")] = ("audio/mpeg", b"123")
+            with mock.patch.object(server, "STATE_FILE", tmp_state), mock.patch.object(
+                server, "UPLOADS_DIR", tmp_path / "uploads"
+            ):
+                server.cleanup_stale_temp_files()
+
+            self.assertFalse(stale_tmp.exists())
+            self.assertFalse(stale_up.exists())
+            self.assertTrue(tmp_state.exists())
+            self.assertTrue(good_up.exists())
+            self.assertEqual(len(server._TTS_CACHE), 0)
+
+            sock_path = str(tmp_path / "notify.sock")
+            with _sock.socket(_sock.AF_UNIX, _sock.SOCK_DGRAM) as srv_sock:
+                srv_sock.bind(sock_path)
+                srv_sock.settimeout(2.0)
+                with mock.patch.dict(os.environ, {"NOTIFY_SOCKET": sock_path}):
+                    self.assertTrue(server.sd_notify("READY=1"))
+                    self.assertTrue(server.sd_notify("WATCHDOG=1"))
+                self.assertEqual(srv_sock.recv(64), b"READY=1")
+                self.assertEqual(srv_sock.recv(64), b"WATCHDOG=1")
+
 
 if __name__ == "__main__":
     unittest.main()

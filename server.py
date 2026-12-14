@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -3985,21 +3986,24 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         target_dir.mkdir(parents=True, exist_ok=True)
         filename = f"{safe_prefix}-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}{ext}"
         file_path = target_dir / filename
+        tmp_upload_path = target_dir / f".uploading-{filename}"
 
         received = 0
         try:
-            with open(file_path, "wb") as f:
+            with open(tmp_upload_path, "wb") as f:
                 while received < length:
                     chunk = self.rfile.read(min(65536, length - received))
                     if not chunk:
                         raise ConnectionResetError("Conexión interrumpida durante la subida.")
                     f.write(chunk)
                     received += len(chunk)
+            os.replace(tmp_upload_path, file_path)
         except Exception as exc:
-            try:
-                file_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            for p_clean in (tmp_upload_path, file_path):
+                try:
+                    p_clean.unlink(missing_ok=True)
+                except OSError:
+                    pass
             return self._send_json({"ok": False, "error": f"No se pudo completar la subida: {exc}"}, 400)
 
         local_url = f"./uploads/{subfolder}/{filename}"
@@ -4772,7 +4776,81 @@ def get_local_ip():
         return "127.0.0.1"
 
 
+def cleanup_stale_temp_files():
+    """Limpia archivos temporales residuales (.tmp / .uploading-*) y cachés en memoria al arrancar."""
+    data_dir = STATE_FILE.parent
+    if data_dir.is_dir():
+        for tmp_f in data_dir.glob("*.tmp"):
+            try:
+                tmp_f.unlink(missing_ok=True)
+            except OSError:
+                pass
+    if UPLOADS_DIR.is_dir():
+        for up_f in UPLOADS_DIR.rglob(".uploading-*"):
+            try:
+                if up_f.is_file():
+                    up_f.unlink(missing_ok=True)
+            except OSError:
+                pass
+    with _TTS_CACHE_LOCK:
+        _TTS_CACHE.clear()
+    with DATA_LOCK:
+        _invalidate_trees_cache()
+    with PIN_RATE_LOCK:
+        PIN_ATTEMPTS.clear()
+
+
+def sd_notify(message):
+    """Envía notificaciones a systemd (READY=1, WATCHDOG=1, STOPPING=1) si NOTIFY_SOCKET está activo."""
+    addr = (os.environ.get("NOTIFY_SOCKET") or "").strip()
+    if not addr:
+        return False
+    sock_addr = ("\0" + addr[1:]) if addr.startswith("@") else addr
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.settimeout(2.0)
+            s.sendto(str(message).encode("utf-8"), sock_addr)
+        return True
+    except Exception:
+        return False
+
+
+def start_systemd_watchdog(host, port, stop_event):
+    """Hilo daemon que verifica DATA_LOCK y socket HTTP antes de reportar WATCHDOG=1 a systemd."""
+    raw_usec = (os.environ.get("WATCHDOG_USEC") or "").strip()
+    if not raw_usec:
+        return None
+    try:
+        usec = int(raw_usec)
+    except ValueError:
+        return None
+    if usec <= 0:
+        return None
+
+    interval = max(3.0, (usec / 1_000_000.0) / 3.0)
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
+
+    def _loop():
+        while not stop_event.wait(interval):
+            lock_ok = DATA_LOCK.acquire(timeout=2.0)
+            if lock_ok:
+                DATA_LOCK.release()
+            else:
+                continue
+            try:
+                with socket.create_connection((probe_host, port), timeout=2.0):
+                    pass
+            except OSError:
+                continue
+            sd_notify("WATCHDOG=1")
+
+    th = threading.Thread(target=_loop, daemon=True)
+    th.start()
+    return th
+
+
 if __name__ == "__main__":
+    cleanup_stale_temp_files()
     if is_clean_start():
         load_family_data("default")
     local_ip = get_local_ip()
@@ -4780,6 +4858,20 @@ if __name__ == "__main__":
     ThreadingHTTPServer.daemon_threads = True
     ThreadingHTTPServer.request_queue_size = 64
     server = ThreadingHTTPServer((HOST, PORT), FamilyTreeHandler)
+
+    def _on_sigterm(_signum, _frame):
+        sd_notify("STOPPING=1")
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    try:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    except Exception:
+        pass
+
+    wd_stop = threading.Event()
+    start_systemd_watchdog(HOST, PORT, wd_stop)
+    sd_notify("READY=1")
+
     print("=" * 64)
     print("🌳 ÁRBOL GENEALÓGICO INTERACTIVO - SERVIDOR LOCAL ACTIVO")
     print("=" * 64)
@@ -4791,3 +4883,7 @@ if __name__ == "__main__":
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nServidor detenido.")
+    finally:
+        wd_stop.set()
+        sd_notify("STOPPING=1")
+        server.server_close()
