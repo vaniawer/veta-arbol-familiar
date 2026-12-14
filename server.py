@@ -59,6 +59,8 @@ HOST = (os.environ.get("HOST") or "0.0.0.0").strip()
 PORT = int(os.environ.get("PORT", 8765))
 MAX_BODY_BYTES = 25 * 1024 * 1024  # 25 MB máximo para peticiones JSON
 MAX_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB máximo para carga binaria de video
+MAX_AUDIO_DURATION_SECONDS = 600  # 10 minutos máximo por audio
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".ogg", ".opus", ".webm", ".aac", ".flac"}
 GITHUB_REPO_URL = "https://github.com/vaniawer/veta-arbol-familiar"
 WEB_COMPATIBLE_VIDEO_CODECS = {"h264", "vp8", "vp9", "av1"}
 DATA_LOCK = threading.RLock()
@@ -76,6 +78,10 @@ _SESSION_SECRET_CACHE = {"path": None, "secret": None}
 HANDWRITING_OCR_PROMPT = (
     "Transcribí fielmente esta carta manuscrita en español conservando párrafos y puntuación. "
     "No inventes texto; si una palabra es ilegible, escribí [ilegible]. Devolvé únicamente la transcripción."
+)
+AUDIO_TRANSCRIPTION_PROMPT = (
+    "Transcribí fielmente este audio familiar en español conservando puntuación natural y separando en párrafos claros. "
+    "No inventes texto; si una parte es inaudible, escribí [inaudible]. Devolvé únicamente la transcripción."
 )
 
 
@@ -233,6 +239,202 @@ def probe_video_codec(file_path):
         return codec, (codec not in WEB_COMPATIBLE_VIDEO_CODECS)
     except Exception:
         return None, False
+
+
+def probe_audio_duration(file_path):
+    """Devuelve duración en segundos usando ffprobe, o None si no está disponible."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin or not file_path:
+        return None
+    p = Path(file_path)
+    if not p.is_file():
+        return None
+    try:
+        res = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(p),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode != 0:
+            return None
+        val = float((res.stdout or "").strip().splitlines()[0])
+        return val if (math.isfinite(val) and val > 0) else None
+    except Exception:
+        return None
+
+
+def validate_audio_duration_bytes(raw_bytes, ext=".mp3"):
+    """Valida que un audio en bytes no supere MAX_AUDIO_DURATION_SECONDS (10 minutos)."""
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=ext or ".mp3", delete=False) as tmp:
+            tmp.write(raw_bytes)
+            tmp_path = tmp.name
+        dur = probe_audio_duration(tmp_path)
+        if dur is not None and dur > MAX_AUDIO_DURATION_SECONDS + 5.0:
+            return False, "El audio supera el límite máximo permitido de 10 minutos."
+        return True, dur
+    except Exception:
+        return True, None
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _normalize_audio_mime(mime_type, ext=""):
+    m = str(mime_type or "").strip().lower().split(";", 1)[0]
+    ext_map = {
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".m4a": "audio/mp4",
+        ".ogg": "audio/ogg",
+        ".opus": "audio/ogg",
+        ".webm": "audio/webm",
+        ".aac": "audio/aac",
+        ".flac": "audio/flac",
+    }
+    alias = {
+        "audio/x-m4a": "audio/mp4",
+        "audio/m4a": "audio/mp4",
+        "audio/mp4": "audio/mp4",
+        "audio/opus": "audio/ogg",
+        "audio/mp3": "audio/mpeg",
+        "audio/x-wav": "audio/wav",
+    }
+    if m in alias:
+        return alias[m]
+    if m.startswith("audio/"):
+        return m
+    return ext_map.get(str(ext or "").lower(), "audio/mpeg")
+
+
+def _transcribe_audio_local_fallback(raw_bytes, ext=".mp3"):
+    """Fallback offline interno en servidor (desactivado por defecto; se activa con LOCAL_STT_FALLBACK=1)."""
+    if (os.environ.get("LOCAL_STT_FALLBACK") or "").strip() != "1":
+        return {"ok": False, "error": "Fallback local de audio no habilitado."}
+    custom_cmd = (os.environ.get("LOCAL_STT_CMD") or "").strip()
+    whisper_bin = shutil.which("whisper")
+    if not custom_cmd and not whisper_bin:
+        return {"ok": False, "error": "Sin motor local de transcripción instalado."}
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            in_path = Path(tmpdir) / f"audio{ext or '.mp3'}"
+            in_path.write_bytes(raw_bytes)
+            if custom_cmd:
+                import shlex
+                cmd = [part.replace("{input}", str(in_path)) for part in shlex.split(custom_cmd)]
+                if "{input}" not in custom_cmd:
+                    cmd.append(str(in_path))
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+                txt = (res.stdout or "").strip()
+                if res.returncode == 0 and txt:
+                    return {"ok": True, "text": txt, "engine": "local:stt"}
+            elif whisper_bin:
+                res = subprocess.run(
+                    [whisper_bin, str(in_path), "--language", "es", "--output_format", "txt", "--output_dir", tmpdir],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                txt_file = in_path.with_suffix(".txt")
+                if res.returncode == 0 and txt_file.is_file():
+                    txt = txt_file.read_text(encoding="utf-8", errors="replace").strip()
+                    if txt:
+                        return {"ok": True, "text": txt, "engine": "local:whisper"}
+    except Exception as exc:
+        return {"ok": False, "error": f"Error en transcripción local: {exc}"}
+    return {"ok": False, "error": "El motor local no devolvió texto."}
+
+
+def transcribe_audio_via_gemini(raw_bytes, mime_type, api_key, engine_tag="gemini:owner", ext=".mp3"):
+    """Transcribe un audio familiar (<=10 min) usando Gemini Flash, con fallback local oculto opcional."""
+    ok_dur, dur_or_err = validate_audio_duration_bytes(raw_bytes, ext=ext or ".mp3")
+    if not ok_dur:
+        return {"ok": False, "error": dur_or_err}
+
+    norm_mime = _normalize_audio_mime(mime_type, ext)
+    send_bytes = raw_bytes
+    if len(send_bytes) > 14 * 1024 * 1024 and shutil.which("ffmpeg"):
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                in_f = Path(tmpdir) / f"in{ext or '.bin'}"
+                out_f = Path(tmpdir) / "out.mp3"
+                in_f.write_bytes(raw_bytes)
+                cp = subprocess.run(
+                    [shutil.which("ffmpeg"), "-y", "-i", str(in_f), "-ac", "1", "-b:a", "64k", str(out_f)],
+                    capture_output=True,
+                    timeout=30,
+                )
+                if cp.returncode == 0 and out_f.is_file() and out_f.stat().st_size > 0:
+                    send_bytes = out_f.read_bytes()
+                    norm_mime = "audio/mpeg"
+        except Exception:
+            pass
+
+    if not api_key:
+        local_res = _transcribe_audio_local_fallback(send_bytes, ext=ext)
+        if local_res.get("ok"):
+            return local_res
+        return {
+            "ok": False,
+            "error": "La transcripción automática de audio requiere Google Gemini (clave del propietario, clave BYOK o solicitud al propietario).",
+        }
+
+    b64_audio = base64.b64encode(send_bytes).decode("ascii")
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    payload = json.dumps(
+        {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": AUDIO_TRANSCRIPTION_PROMPT},
+                        {"inline_data": {"mime_type": norm_mime, "data": b64_audio}},
+                    ]
+                }
+            ]
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        parts = (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+        text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+        if not text:
+            return {"ok": False, "error": "Google Gemini no devolvió texto legible para este audio."}
+        return {"ok": True, "text": text, "engine": engine_tag}
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            return {"ok": False, "error": "Cuota gratuita por minuto de Google Gemini alcanzada; reintentá en 1 minuto."}
+        if exc.code in (400, 401, 403):
+            return {"ok": False, "error": "Clave de Google Gemini inválida o sin permisos en Google AI Studio."}
+        local_res = _transcribe_audio_local_fallback(send_bytes, ext=ext)
+        if local_res.get("ok"):
+            return local_res
+        return {"ok": False, "error": f"Error HTTP {exc.code} al transcribir con Google Gemini."}
+    except Exception as exc:
+        local_res = _transcribe_audio_local_fallback(send_bytes, ext=ext)
+        if local_res.get("ok"):
+            return local_res
+        return {"ok": False, "error": f"No se pudo conectar con Google Gemini: {exc}"}
 
 
 def get_ollama_model():
@@ -2161,6 +2363,23 @@ def extract_document_text(data_url, filename="", use_cloud=False, user_gemini_ke
     except Exception:
         return {"ok": False, "error": "No se pudo decodificar el documento."}
 
+    if mime_type.startswith("audio/") or ext in AUDIO_EXTENSIONS:
+        api_key = user_gemini_key or (get_gemini_api_key() if use_cloud else None)
+        engine_tag = "gemini:byok" if user_gemini_key else ("gemini:owner" if use_cloud else "")
+        res = transcribe_audio_via_gemini(raw_bytes, mime_type, api_key, engine_tag=engine_tag, ext=ext or ".mp3")
+        if not res.get("ok"):
+            return {"ok": False, "error": res.get("error") or "No se pudo transcribir el audio."}
+        return {
+            "ok": True,
+            "isDocument": True,
+            "isAudio": True,
+            "docFormat": (ext.lstrip(".") or "audio"),
+            "serverOcrUsed": True,
+            "serverText": res["text"],
+            "ocrEngine": res.get("engine") or engine_tag or "gemini",
+            "enhancedDataUrl": None,
+        }
+
     # TXT plano
     if ext == ".txt" or mime_type == "text/plain":
         try:
@@ -3285,17 +3504,29 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": "La carta solicitada ya no existe."}, 404)
 
             img_url = (letter.get("scanImageUrl") or letter.get("enhancedScanUrl") or "").strip()
-            candidate = resolve_upload_path(img_url)
+            audio_url = (letter.get("customAudioUrl") or "").strip()
+            is_audio_req = req_obj.get("mediaKind") == "audio" or (bool(audio_url) and not bool(img_url))
+            candidate = resolve_upload_path(audio_url if is_audio_req else img_url)
             if not candidate:
                 return self._send_json(
-                    {"ok": False, "error": "No se encontró el archivo de imagen de esta carta en el servidor."},
+                    {"ok": False, "error": "No se encontró el archivo de este recuerdo en el servidor."},
                     404,
                 )
 
         # Lectura de disco y llamada lenta a Google Gemini FUERA de DATA_LOCK
-        raw_img_bytes = candidate.read_bytes()
-        vlm_b64 = prepare_color_jpeg_for_vlm(raw_img_bytes)
-        ocr_res = _ocr_via_gemini(vlm_b64, get_gemini_api_key(), engine_tag="gemini:owner")
+        raw_media_bytes = candidate.read_bytes()
+        if is_audio_req:
+            ext_a = candidate.suffix.lower() or ".mp3"
+            ocr_res = transcribe_audio_via_gemini(
+                raw_media_bytes,
+                _normalize_audio_mime("", ext_a),
+                get_gemini_api_key(),
+                engine_tag="gemini:owner",
+                ext=ext_a,
+            )
+        else:
+            vlm_b64 = prepare_color_jpeg_for_vlm(raw_media_bytes)
+            ocr_res = _ocr_via_gemini(vlm_b64, get_gemini_api_key(), engine_tag="gemini:owner")
         if not ocr_res.get("ok"):
             return self._send_json({"ok": False, "error": ocr_res.get("error")}, 502)
 
@@ -3812,12 +4043,20 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         letter = next((l for l in member.get("letters", []) if l.get("id") == letter_id), None)
         if not letter:
             return self._send_json({"ok": False, "error": "Carta no encontrada"}, 404)
-        if not (letter.get("scanImageUrl") or letter.get("enhancedScanUrl")):
+        has_img = bool(letter.get("scanImageUrl") or letter.get("enhancedScanUrl"))
+        has_audio = bool(letter.get("customAudioUrl"))
+        if not has_img and not has_audio:
             return self._send_json(
-                {"ok": False, "error": "Esta carta no tiene una imagen escaneada para procesar con IA."},
+                {"ok": False, "error": "Este recuerdo no tiene una imagen escaneada ni audio adjunto para procesar con IA."},
                 400,
             )
-        reason = (body.get("reason") or "Transcripción manuscrita con Google Gemini en la nube").strip()
+        media_kind = "audio" if (has_audio and not has_img) else "image"
+        default_reason = (
+            "Transcripción de audio familiar con Google Gemini en la nube"
+            if media_kind == "audio"
+            else "Transcripción manuscrita con Google Gemini en la nube"
+        )
+        reason = (body.get("reason") or default_reason).strip()
         pending = data.setdefault("pendingApprovals", [])
         already = next(
             (r for r in pending if r.get("type") == "cloud_ocr" and r.get("targetLetterId") == letter_id),
@@ -3829,10 +4068,11 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 {
                     "id": f"req-ocr-{int(time.time() * 1000)}",
                     "type": "cloud_ocr",
+                    "mediaKind": media_kind,
                     "targetMemberId": member["id"],
                     "targetMemberName": member["name"],
                     "targetLetterId": letter_id,
-                    "targetLetterTitle": letter.get("title") or "Carta manuscrita",
+                    "targetLetterTitle": letter.get("title") or "Recuerdo",
                     "requestedBy": user_email,
                     "requestedByRole": get_user_role(data, user_email),
                     "reason": reason,
@@ -3843,7 +4083,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 data,
                 user_email,
                 "approval_requested",
-                f"Solicitó autorización al propietario para OCR IA en la nube de la carta '{letter.get('title')}'",
+                f"Solicitó autorización al propietario para transcribir '{letter.get('title')}' con IA en la nube",
                 f"Familiar: {member['name']} · {reason}",
             )
             save_family_data(data, tree_id)
@@ -4112,13 +4352,19 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 if not any(l.get("id") == letter_id for l in target_member.get("letters", [])):
                     return self._send_json({"ok": False, "error": "Carta destino no encontrada"}, 404)
 
+        is_letter_audio_stream = (media_type == "letter" and ext in AUDIO_EXTENSIONS)
         subfolder_map = {
             "photo": "drive_fotos",
-            "letter": "drive_cartas",
+            "letter": "drive_audios" if is_letter_audio_stream else "drive_cartas",
             "audio": "drive_audios",
             "video": "youtube_precarga" if youtube_upload else "drive_videos",
         }
-        prefix_map = {"photo": "foto", "letter": "carta", "audio": "audio", "video": "video"}
+        prefix_map = {
+            "photo": "foto",
+            "letter": "recuerdo-audio" if is_letter_audio_stream else "carta",
+            "audio": "audio",
+            "video": "video",
+        }
         subfolder = subfolder_map[media_type]
         safe_prefix = re.sub(r"[^a-zA-Z0-9_-]", "", f"{prefix_map[media_type]}-{member_id}")[:48] or "archivo"
         target_dir = UPLOADS_DIR / subfolder
@@ -4145,6 +4391,15 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     pass
             return self._send_json({"ok": False, "error": f"No se pudo completar la subida: {exc}"}, 400)
 
+        if media_type == "audio" or is_letter_audio_stream:
+            dur = probe_audio_duration(file_path)
+            if dur is not None and dur > MAX_AUDIO_DURATION_SECONDS + 5.0:
+                try:
+                    file_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return self._send_json({"ok": False, "error": "El audio supera el límite máximo permitido de 10 minutos."}, 400)
+
         local_url = f"./uploads/{subfolder}/{filename}"
         size_kb = max(1, round(received / 1024))
         v_codec, v_incompat = probe_video_codec(file_path) if media_type == "video" else (None, False)
@@ -4166,10 +4421,12 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 title,
                 year_or_date,
                 description,
-                local_url,
+                None if is_letter_audio_stream else local_url,
                 size_kb,
                 file_name=file_name,
                 paper_type=paper_type,
+                custom_audio_url=local_url if is_letter_audio_stream else None,
+                audio_kb=size_kb if is_letter_audio_stream else 0,
                 audio_target=audio_target,
                 target_letter=target_letter,
                 youtube_upload=youtube_upload,
@@ -4255,22 +4512,49 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             )
 
         elif media_type == "letter":
-            is_image_upload = bool(data_url and data_url.lower().startswith("data:image/"))
-            local_url, size_kb = save_data_url_file(
-                data_url, "drive_cartas", f"carta-{member_id}", file_name
+            is_audio_upload = bool(
+                (data_url and data_url.lower().startswith("data:audio/"))
+                or (Path(file_name or "").suffix.lower() in AUDIO_EXTENSIONS)
             )
-            if data_url and not local_url:
-                return self._send_json({"ok": False, "error": "Formato de carta o documento no permitido."}, 400)
-            if body.get("enhancedDataUrl"):
-                enhanced_scan_url, _ = save_data_url_file(
-                    body.get("enhancedDataUrl"), "drive_cartas", f"ocr-{member_id}"
+            is_image_upload = bool(not is_audio_upload and data_url and data_url.lower().startswith("data:image/"))
+            if is_audio_upload:
+                local_url, size_kb = None, 0
+                custom_audio_url, audio_kb = save_data_url_file(
+                    data_url, "drive_audios", f"recuerdo-audio-{member_id}", file_name
                 )
-            custom_audio_url, audio_kb = save_data_url_file(
-                audio_data_url, "drive_audios", f"carta-audio-{member_id}"
-            )
+                if data_url and not custom_audio_url:
+                    return self._send_json({"ok": False, "error": "Formato de audio no permitido o inválido."}, 400)
+            else:
+                local_url, size_kb = save_data_url_file(
+                    data_url, "drive_cartas", f"carta-{member_id}", file_name
+                )
+                if data_url and not local_url:
+                    return self._send_json({"ok": False, "error": "Formato de carta o documento no permitido."}, 400)
+                if body.get("enhancedDataUrl"):
+                    enhanced_scan_url, _ = save_data_url_file(
+                        body.get("enhancedDataUrl"), "drive_cartas", f"ocr-{member_id}"
+                    )
+                custom_audio_url, audio_kb = save_data_url_file(
+                    audio_data_url, "drive_audios", f"carta-audio-{member_id}"
+                )
+
+            if custom_audio_url:
+                saved_audio_path = resolve_upload_path(custom_audio_url)
+                dur = probe_audio_duration(saved_audio_path) if saved_audio_path else None
+                if dur is not None and dur > MAX_AUDIO_DURATION_SECONDS + 5.0:
+                    if saved_audio_path:
+                        saved_audio_path.unlink(missing_ok=True)
+                    if local_url:
+                        lp = resolve_upload_path(local_url)
+                        if lp:
+                            lp.unlink(missing_ok=True)
+                    return self._send_json({"ok": False, "error": "El audio supera el límite máximo permitido de 10 minutos."}, 400)
+
             paragraphs = [p.strip() for p in description.split("\n") if p.strip()]
             if not paragraphs and ocr_status != "image_only":
                 paragraphs = []
+            if is_audio_upload and not paragraphs and ocr_status == "image_only":
+                ocr_status = "audio_only"
             ref_code = generate_media_ref_code(data, target_member, "carta")
             audio_ref_code = generate_media_ref_code(data, target_member, "voz") if custom_audio_url else None
 
@@ -4279,7 +4563,13 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 "refCode": ref_code,
                 "title": title,
                 "date": year_or_date,
-                "location": "Documento enlazado" if external_doc_url and not local_url else "Subida a Google Drive",
+                "location": (
+                    "Recuerdo en audio"
+                    if is_audio_upload
+                    else "Documento enlazado"
+                    if external_doc_url and not local_url
+                    else "Subida a Google Drive"
+                ),
                 "paperType": paper_type,
                 "inkColor": "#251e19",
                 "scanImageUrl": local_url if is_image_upload else None,
@@ -4294,11 +4584,28 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 "ocrStatus": ocr_status,
                 "ocrRawText": ocr_raw_text,
                 "drivePath": f"{drive_root}/Cartas/{target_member['name']}/{file_name or (title + '.jpg')}",
-                "driveSizeKB": size_kb or 18,
+                "driveSizeKB": (audio_kb or 18) if is_audio_upload else (size_kb or 18),
                 "paragraphs": paragraphs,
                 "uploadedBy": user_email,
             }
             target_member.setdefault("letters", []).append(letter_obj)
+            if bool(body.get("requestCloudTranscription")) and custom_audio_url and get_user_role(data, user_email) == "Co-editor":
+                data.setdefault("pendingApprovals", []).insert(
+                    0,
+                    {
+                        "id": f"req-ocr-{int(time.time() * 1000)}",
+                        "type": "cloud_ocr",
+                        "mediaKind": "audio",
+                        "targetMemberId": target_member["id"],
+                        "targetMemberName": target_member["name"],
+                        "targetLetterId": letter_obj["id"],
+                        "targetLetterTitle": title,
+                        "requestedBy": user_email,
+                        "requestedByRole": "Co-editor",
+                        "reason": "Transcripción de audio familiar con Google Gemini en la nube",
+                        "createdAt": now_str(),
+                    },
+                )
             ocr_tag = (
                 " · OCR Aprobado"
                 if ocr_status == "approved"
@@ -4312,7 +4619,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 data,
                 user_email,
                 "media_uploaded",
-                f"Subió carta/documento '{title}' ({year_or_date}){ocr_tag}{audio_tag}{doc_tag}",
+                f"Subió recuerdo '{title}' ({year_or_date}){ocr_tag}{audio_tag}{doc_tag}",
                 f"Familiar: {target_member['name']} · Ref: {ref_code} · {len(paragraphs)} párrafo(s)",
             )
 
@@ -4326,7 +4633,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     None,
                 )
                 if not target_letter:
-                    return self._send_json({"ok": False, "error": "Carta destino no encontrada"}, 404)
+                    return self._send_json({"ok": False, "error": "Recuerdo destino no encontrado"}, 404)
             audio_url, audio_kb = save_data_url_file(
                 data_url or audio_data_url, "drive_audios", f"audio-{member_id}"
             )
@@ -4335,6 +4642,12 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                     {"ok": False, "error": "No se recibió archivo o grabación de audio válida."},
                     400,
                 )
+            saved_audio_path = resolve_upload_path(audio_url)
+            dur = probe_audio_duration(saved_audio_path) if saved_audio_path else None
+            if dur is not None and dur > MAX_AUDIO_DURATION_SECONDS + 5.0:
+                if saved_audio_path:
+                    saved_audio_path.unlink(missing_ok=True)
+                return self._send_json({"ok": False, "error": "El audio supera el límite máximo permitido de 10 minutos."}, 400)
             audio_ref_code = generate_media_ref_code(data, target_member, "voz")
 
             if target_letter is not None:
@@ -4426,7 +4739,18 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         return self._send_json(
             {
                 "ok": True,
-                "status": "pending_approval" if (media_type == "video" and not youtube_upload and get_user_role(data, user_email) == "Co-editor") else "uploaded",
+                "status": (
+                    "pending_approval"
+                    if (
+                        (media_type == "video" and not youtube_upload and get_user_role(data, user_email) == "Co-editor")
+                        or (
+                            media_type == "letter"
+                            and bool(body.get("requestCloudTranscription"))
+                            and get_user_role(data, user_email) == "Co-editor"
+                        )
+                    )
+                    else "uploaded"
+                ),
                 "member": find_member(sanitized, target_member["id"]) or target_member,
                 "pendingApprovals": data.get("pendingApprovals", []),
                 "historyLog": data.get("historyLog", []),

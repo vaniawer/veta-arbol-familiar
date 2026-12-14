@@ -493,3 +493,11 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 - **Descripción:** Ubicar rama `paterna` a la izquierda del familiar más cercano, `materna` a la derecha, `ambas` en el centro simétrico y `ninguna` junto a su pareja tanto al agregar como en `tidy_family_layout()` (con margen izquierdo seguro); renombrar "Familiar Foco" a **"Foco en Familiar"**; reemplazar "Contactar al propietario" por **"Informar de un error"** y agregar sección **"Contacto"** configurable vía `.env`.
 - **Archivos involucrados:**
   - `server.py` (`tidy_family_layout()`, `normalize_canvas_left_margin()`, `get_owner_contacts()`, `GET /api/session/me`), `.env.example`, `README.md`, `public/index.html`, `public/app.js`, `public/sw.js` (`v23`), `test_server.py`
+
+---
+
+## 51. Sección unificada "Recuerdos" (Cartas + Audios con transcripción editable y límite de 10 min)
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Renombrar "Cartas / Voz" a **"Recuerdos"**, permitir subir o grabar con micrófono audios de hasta **10 minutos** (validados en navegador y servidor) para transcribirlos a texto editable con Gemini (con solicitud de aprobación para co-editores sin clave), más soporte interno oculto de fallback offline (`LOCAL_STT_FALLBACK=1`) en servidor.
+- **Archivos involucrados:**
+  - `server.py` (`transcribe_audio_via_gemini()`, `probe_audio_duration()`, `_transcribe_audio_local_fallback()`, `extract_document_text()`, `_post_upload()`, `_post_request_cloud_ocr()`, `_handle_post_resolve_approval()`), `public/index.html`, `public/app.js`, `public/sw.js` (`v24`), `test_server.py`

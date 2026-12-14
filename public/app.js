@@ -1563,8 +1563,11 @@ function renderPendingMediaBannerHTML(req) {
   if (!req) return "";
   const isApproveVideo = req.type === "approve_drive_video";
   const isCloudOcr = req.type === "cloud_ocr";
+  const isAudioCloud = isCloudOcr && req.mediaKind === "audio";
   const msg = isApproveVideo
     ? `⏳ <strong>Video "solo Drive" pendiente de autorización</strong> del Propietario.`
+    : isAudioCloud
+    ? `⏳ <strong>Transcripción de audio solicitada</strong> por <em>${escapeHTML(req.requestedBy)}</em>.`
     : isCloudOcr
     ? `⏳ <strong>OCR IA en la nube solicitado</strong> por <em>${escapeHTML(req.requestedBy)}</em>.`
     : `⏳ <strong>Eliminación pendiente</strong> solicitada por <em>${escapeHTML(req.requestedBy)}</em> (${escapeHTML(req.reason || "")}).`;
@@ -1899,17 +1902,17 @@ function renderMemberLetters(member) {
   const uploadBtnHTML = canCurrentUserEdit()
     ? `<div class="flex gap-1.5 flex-wrap justify-end">
          <button class="btn-secondary text-xs py-1.5 px-2.5" id="btn-upload-letter-audio-inline">🎙️ + Audio</button>
-         <button class="btn-primary text-xs py-1.5 px-3" id="btn-upload-letter-inline">📤 + Subir Carta</button>
+         <button class="btn-primary text-xs py-1.5 px-3" id="btn-upload-letter-inline">📜 + Subir Recuerdo</button>
        </div>`
     : "";
 
   if (letters.length === 0) {
     container.innerHTML = `
       <div class="bio-story-card" style="text-align:center;">
-        <p style="margin-bottom:12px;">Todavía no hay cartas manuscritas para <strong>${escapeHTML(member.name)}</strong>, pero su voz en español está lista.</p>
+        <p style="margin-bottom:12px;">Todavía no hay recuerdos (cartas o audios) para <strong>${escapeHTML(member.name)}</strong>, pero su voz en español está lista.</p>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
           <button class="btn-secondary" id="btn-listen-bio-voice">🔊 Escuchar biografía en español</button>
-          ${canCurrentUserEdit() ? `<button class="btn-primary" id="btn-upload-letter-inline">📤 + Subir Carta (OCR opcional)</button>` : ""}
+          ${canCurrentUserEdit() ? `<button class="btn-primary" id="btn-upload-letter-inline">📜 + Subir Recuerdo (Carta o Audio)</button>` : ""}
         </div>
       </div>
     `;
@@ -1937,7 +1940,9 @@ function renderMemberLetters(member) {
         const emptyNote =
           letter.documentUrl || letter.externalDocUrl
             ? "📄 Documento adjunto/enlazado disponible arriba."
-            : "🖼️ Carta guardada como escaneo visual sin transcripción aún.";
+            : hasCustomAudio && !letter.scanImageUrl
+            ? "🎙️ Recuerdo en audio guardado sin transcripción aún."
+            : "🖼️ Recuerdo guardado como escaneo visual sin transcripción aún.";
         const paragraphsHTML =
           paragraphs.length > 0
             ? paragraphs.map((p, idx) => `<p data-pidx="${idx}">${escapeHTML(p)}</p>`).join("")
@@ -1975,9 +1980,9 @@ function renderMemberLetters(member) {
         }
 
         const ocrReviewBtn =
-          canCurrentUserEdit() && (letter.scanImageUrl || letter.ocrEnabled || letter.ocrStatus === "pending_review")
+          canCurrentUserEdit() && (letter.scanImageUrl || letter.customAudioUrl || letter.ocrEnabled || letter.ocrStatus === "pending_review")
             ? `<button class="btn-secondary text-[11px] py-1 px-2" data-open-ocr-review="${escapeHTML(letter.id)}">
-                 📝 ${letter.ocrStatus === "pending_review" ? "Corregir / Aprobar OCR" : "Editar / OCR"}
+                 📝 ${letter.ocrStatus === "pending_review" ? "Corregir / Aprobar" : "Editar / Transcribir"}
                </button>`
             : "";
 
@@ -3057,7 +3062,7 @@ function renderFocusView() {
       <p class="text-xs text-stone-700 line-clamp-3 leading-relaxed">${escapeHTML(active.bio || "")}</p>
       <div class="flex flex-wrap gap-2">
         <button type="button" id="btn-focus-open-drawer" class="btn-primary flex-1 text-xs py-2">
-          📜 Abrir Biografía, Cartas (${(active.letters || []).length}) y Fotos (${(active.photos || []).length})
+          📜 Abrir Biografía, Recuerdos (${(active.letters || []).length}) y Fotos (${(active.photos || []).length})
         </button>
       </div>
     </div>
@@ -4437,14 +4442,16 @@ function buildApprovalPreviewHTML(req) {
   if (req.type === "cloud_ocr" && member) {
     const ltr = (member.letters || []).find((l) => l.id === req.targetLetterId);
     const imgUrl = ltr?.scanImageUrl || ltr?.enhancedScanUrl;
+    const audioUrl = ltr?.customAudioUrl;
     const refTag = ltr?.refCode ? `<span class="media-ref-code">${escapeHTML(ltr.refCode)}</span>` : "";
-    if (imgUrl || ltr) {
+    if (imgUrl || audioUrl || ltr) {
       return `
         <div class="approval-preview-box">
           <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-stone-600">
-            <span>📄 Vista previa de carta</span>${refTag}
+            <span>${audioUrl && !imgUrl ? "🎙️ Vista previa de audio" : "📄 Vista previa de recuerdo"}</span>${refTag}
           </div>
-          ${imgUrl ? `<img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(req.targetLetterTitle || "Carta")}" class="approval-preview-img" />` : ""}
+          ${imgUrl ? `<img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(req.targetLetterTitle || "Recuerdo")}" class="approval-preview-img" />` : ""}
+          ${audioUrl ? `<audio src="${escapeHTML(audioUrl)}" controls playsinline class="w-full h-9 mt-1"></audio>` : ""}
         </div>
       `;
     }
@@ -4611,7 +4618,7 @@ async function resolveApprovalRequest(requestId, decision, reqType = "delete_mem
 
   if (triggerBtn) triggerBtn.disabled = true;
   if (reqType === "cloud_ocr" && decision === "approve") {
-    showToast("☁️ Procesando carta manuscrita con Google Gemini...");
+    showToast("☁️ Procesando recuerdo con Google Gemini...");
   }
 
   const json = await apiPost("/api/family/resolve-approval", { requestId, decision });
@@ -4642,8 +4649,8 @@ async function resolveApprovalRequest(requestId, decision, reqType = "delete_mem
   if (reqType === "cloud_ocr") {
     showToast(
       decision === "approve"
-        ? "✅ Carta transcrita con Google Gemini (borrador listo en la ficha)"
-        : "❌ Solicitud de OCR nube rechazada (0 consumo)"
+        ? "✅ Recuerdo transcrito con Google Gemini (borrador listo en la ficha)"
+        : "❌ Solicitud de transcripción rechazada (0 consumo)"
     );
   } else if (reqType === "approve_drive_video") {
     showToast(
@@ -4855,6 +4862,18 @@ function syncOcrCloudControls() {
     const showAskOwner = !isOwner && canCurrentUserEdit() && serverCloudOn && !byokKey;
     btnReqCloud.classList.toggle("hidden", !showAskOwner);
   }
+
+  const reqAudioWrap = document.getElementById("upload-request-cloud-audio-wrap");
+  const reqAudioToggle = document.getElementById("upload-request-cloud-audio-toggle");
+  const mediaType = document.getElementById("upload-type-select")?.value || "photo";
+  const hasPendingAudio =
+    Boolean(state.pendingUploadDataUrl && state.pendingUploadDataUrl.startsWith("data:audio/")) ||
+    /\.(mp3|wav|m4a|ogg|opus|webm|aac|flac)$/i.test(state.pendingUploadFileName || "");
+  if (reqAudioWrap) {
+    const showReqAudio = !isOwner && canCurrentUserEdit() && serverCloudOn && !byokKey && mediaType === "letter" && hasPendingAudio;
+    reqAudioWrap.classList.toggle("hidden", !showReqAudio);
+    if (!showReqAudio && reqAudioToggle) reqAudioToggle.checked = false;
+  }
 }
 
 async function runHybridOCR(fileDataUrl, onProgress, filename = "", useCloud = false) {
@@ -4945,7 +4964,7 @@ function updateAudioTargetOptions(memberId, presetTarget = "bio") {
   const letters = member?.letters || [];
   let html = `<option value="bio">📜 Audio para la Biografía de ${escapeHTML(member?.name || "este familiar")}</option>`;
   letters.forEach((l) => {
-    html += `<option value="letter:${escapeHTML(l.id)}">✉️ Audio para la Carta: ${escapeHTML(l.title)} (${escapeHTML(l.date)})</option>`;
+    html += `<option value="letter:${escapeHTML(l.id)}">📜 Audio para el Recuerdo: ${escapeHTML(l.title)} (${escapeHTML(l.date)})</option>`;
   });
   select.innerHTML = html;
   if (presetTarget && select.querySelector(`option[value="${presetTarget}"]`)) {
@@ -4985,6 +5004,44 @@ function stopAudioRecordingIfActive() {
   }
 }
 
+const MAX_AUDIO_DURATION_SECONDS = 600;
+
+function checkAudioFileDuration(file) {
+  return new Promise((resolve) => {
+    if (!file) return resolve({ ok: true, duration: 0 });
+    let url = "";
+    try {
+      url = URL.createObjectURL(file);
+    } catch (_) {
+      return resolve({ ok: true, duration: 0 });
+    }
+    const probe = new Audio();
+    let done = false;
+    const finish = (ok, duration = 0) => {
+      if (done) return;
+      done = true;
+      try { URL.revokeObjectURL(url); } catch (_) {}
+      resolve({ ok, duration });
+    };
+    const timer = setTimeout(() => finish(true, 0), 4000);
+    probe.preload = "metadata";
+    probe.onloadedmetadata = () => {
+      clearTimeout(timer);
+      const d = Number(probe.duration);
+      if (Number.isFinite(d) && d > MAX_AUDIO_DURATION_SECONDS + 5) {
+        finish(false, d);
+      } else {
+        finish(true, Number.isFinite(d) ? d : 0);
+      }
+    };
+    probe.onerror = () => {
+      clearTimeout(timer);
+      finish(true, 0);
+    };
+    probe.src = url;
+  });
+}
+
 function setupAudioRecorder() {
   const btnRecord = document.getElementById("btn-record-audio");
   const timerEl = document.getElementById("audio-record-timer");
@@ -5019,14 +5076,19 @@ function setupAudioRecorder() {
       state.recordingSeconds = 0;
 
       timerEl?.classList.remove("hidden");
-      if (timerEl) timerEl.innerHTML = `<span class="rec-dot"></span> 00:00`;
+      if (timerEl) timerEl.innerHTML = `<span class="rec-dot"></span> 00:00 / 10:00`;
       btnRecord.textContent = "⏹ Detener Grabación";
 
       state.recordingTimer = setInterval(() => {
         state.recordingSeconds++;
         const m = String(Math.floor(state.recordingSeconds / 60)).padStart(2, "0");
         const s = String(state.recordingSeconds % 60).padStart(2, "0");
-        if (timerEl) timerEl.innerHTML = `<span class="rec-dot"></span> ${m}:${s}`;
+        if (timerEl) timerEl.innerHTML = `<span class="rec-dot"></span> ${m}:${s} / 10:00`;
+        if (state.recordingSeconds >= MAX_AUDIO_DURATION_SECONDS) {
+          stopAudioRecordingIfActive();
+          btnRecord.textContent = "🔴 Grabar Audio";
+          showToast("⏱️ Se alcanzó el límite máximo de 10 minutos de grabación.");
+        }
       }, 1000);
 
       recorder.ondataavailable = (ev) => {
@@ -5043,11 +5105,30 @@ function setupAudioRecorder() {
         const reader = new FileReader();
         reader.onload = (ev) => {
           state.pendingUploadDataUrl = ev.target.result;
+          state.pendingUploadFile = null;
+          state.pendingUploadFileName = mime.includes("mp4") ? "grabacion.m4a" : "grabacion.webm";
           if (previewEl) {
             previewEl.src = ev.target.result;
             previewEl.classList.remove("hidden");
           }
-          showToast("🎙️ Audio grabado y listo para guardar en Drive");
+          const mediaType = document.getElementById("upload-type-select")?.value;
+          if (mediaType === "letter") {
+            const ocrToggleEl = document.getElementById("upload-ocr-toggle");
+            if (ocrToggleEl) {
+              ocrToggleEl.checked = true;
+              document.getElementById("upload-ocr-workspace")?.classList.remove("hidden");
+            }
+            const cloudToggleEl = document.getElementById("upload-ocr-cloud-toggle");
+            const canDirect = isCurrentUserOwner() ? Boolean(getMetadata().cloudOcrEnabled) : Boolean(getUserGeminiKey());
+            if (cloudToggleEl && canDirect) cloudToggleEl.checked = true;
+            syncOcrCloudControls();
+            const reqAudioToggle = document.getElementById("upload-request-cloud-audio-toggle");
+            const reqAudioWrap = document.getElementById("upload-request-cloud-audio-wrap");
+            if (reqAudioToggle && reqAudioWrap && !reqAudioWrap.classList.contains("hidden")) {
+              reqAudioToggle.checked = true;
+            }
+          }
+          showToast("🎙️ Audio grabado y listo para guardar o transcribir");
         };
         reader.readAsDataURL(blob);
       };
@@ -5395,12 +5476,13 @@ async function processUploadQueue() {
   }
 }
 
-  fileInput?.addEventListener("change", () => {
+  fileInput?.addEventListener("change", async () => {
     const file = fileInput.files && fileInput.files[0];
     if (!file) {
       state.pendingUploadFile = null;
       state.pendingUploadDataUrl = null;
       state.pendingUploadFileName = "";
+      syncOcrCloudControls();
       return;
     }
     const maxFileBytes = typeSelect.value === "video" ? 100 * 1024 * 1024 : 25 * 1024 * 1024;
@@ -5411,7 +5493,23 @@ async function processUploadQueue() {
       state.pendingUploadFileName = "";
       const maxMb = maxFileBytes / (1024 * 1024);
       showToast(`⚠️ El archivo supera el límite de ${maxMb} MB permitido.`);
+      syncOcrCloudControls();
       return;
+    }
+    const isAudioFile =
+      (file.type || "").toLowerCase().startsWith("audio/") ||
+      /\.(mp3|wav|m4a|ogg|opus|webm|aac|flac)$/i.test(file.name || "");
+    if (isAudioFile) {
+      const durRes = await checkAudioFileDuration(file);
+      if (!durRes.ok) {
+        fileInput.value = "";
+        state.pendingUploadFile = null;
+        state.pendingUploadDataUrl = null;
+        state.pendingUploadFileName = "";
+        showToast("⚠️ El audio supera el límite máximo de 10 minutos.");
+        syncOcrCloudControls();
+        return;
+      }
     }
     state.pendingUploadFile = file;
     state.pendingUploadFileName = file.name || "";
@@ -5422,27 +5520,51 @@ async function processUploadQueue() {
     const reader = new FileReader();
     reader.onload = (ev) => {
       state.pendingUploadDataUrl = ev.target.result;
-      if (typeSelect.value === "audio") {
+      if (typeSelect.value === "audio" || (typeSelect.value === "letter" && isAudioFile)) {
         const previewEl = document.getElementById("audio-record-preview");
         if (previewEl) {
           previewEl.src = ev.target.result;
           previewEl.classList.remove("hidden");
         }
       }
+      if (typeSelect.value === "letter" && isAudioFile) {
+        if (ocrToggle) {
+          ocrToggle.checked = true;
+          ocrWorkspace?.classList.remove("hidden");
+        }
+        const cloudToggleEl = document.getElementById("upload-ocr-cloud-toggle");
+        const canDirect = isCurrentUserOwner() ? Boolean(getMetadata().cloudOcrEnabled) : Boolean(getUserGeminiKey());
+        if (cloudToggleEl && canDirect) cloudToggleEl.checked = true;
+        syncOcrCloudControls();
+        const reqAudioToggle = document.getElementById("upload-request-cloud-audio-toggle");
+        const reqAudioWrap = document.getElementById("upload-request-cloud-audio-wrap");
+        if (reqAudioToggle && reqAudioWrap && !reqAudioWrap.classList.contains("hidden")) {
+          reqAudioToggle.checked = true;
+        }
+      } else {
+        syncOcrCloudControls();
+      }
     };
     reader.readAsDataURL(file);
   });
 
-  letterAudioInput?.addEventListener("change", () => {
+  letterAudioInput?.addEventListener("change", async () => {
     const file = letterAudioInput.files && letterAudioInput.files[0];
     if (!file) {
       state.pendingUploadAudioDataUrl = null;
       return;
     }
+    const durRes = await checkAudioFileDuration(file);
+    if (!durRes.ok) {
+      letterAudioInput.value = "";
+      state.pendingUploadAudioDataUrl = null;
+      showToast("⚠️ El audio supera el límite máximo de 10 minutos.");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (ev) => {
       state.pendingUploadAudioDataUrl = ev.target.result;
-      showToast("🎙️ Audio adjuntado a la carta");
+      showToast("🎙️ Audio adjuntado al recuerdo");
     };
     reader.readAsDataURL(file);
   });
@@ -5524,7 +5646,12 @@ async function processUploadQueue() {
             ocrRawText: state.ocrRawText,
             enhancedDataUrl: state.pendingEnhancedScanUrl,
             dataUrl: state.pendingUploadDataUrl,
-            audioDataUrl: state.pendingUploadAudioDataUrl
+            audioDataUrl: state.pendingUploadAudioDataUrl,
+            requestCloudTranscription: Boolean(
+              mediaType === "letter" &&
+              document.getElementById("upload-request-cloud-audio-toggle")?.checked &&
+              !document.getElementById("upload-request-cloud-audio-wrap")?.classList.contains("hidden")
+            )
           }
     };
 
@@ -5603,6 +5730,7 @@ function updateUploadModalFields() {
   const mediaType = document.getElementById("upload-type-select").value;
   const letterOpts = document.getElementById("upload-letter-options");
   const audioOpts = document.getElementById("upload-audio-options");
+  const recorderWrap = document.getElementById("upload-recorder-wrap");
   const videoOpts = document.getElementById("upload-video-options");
   const descLabel = document.getElementById("upload-desc-label");
   const descInput = document.getElementById("upload-desc-input");
@@ -5613,19 +5741,20 @@ function updateUploadModalFields() {
 
   letterOpts?.classList.toggle("hidden", mediaType !== "letter");
   audioOpts?.classList.toggle("hidden", mediaType !== "audio");
+  recorderWrap?.classList.toggle("hidden", mediaType !== "letter" && mediaType !== "audio");
   videoOpts?.classList.toggle("hidden", mediaType !== "video");
 
   if (mediaType === "letter") {
-    if (fileInput) fileInput.accept = "image/*,.pdf,.doc,.docx,.odt,.txt";
+    if (fileInput) fileInput.accept = "image/*,audio/*,.pdf,.doc,.docx,.odt,.txt";
     if (dropText) {
-      dropText.innerHTML = "📄 <strong>Elegir imagen, PDF, Word (.doc/.docx), Libre/OpenOffice (.odt) o .txt</strong>";
+      dropText.innerHTML = "📜 <strong>Elegir carta/documento (imagen, PDF, Word, ODT, .txt) o audio (máx. 10 min)</strong>";
     }
-    descLabel.firstChild.textContent = "Transcripción / Texto OCR (opcional; podés corregir o dejar solo archivo/enlace):";
+    descLabel.firstChild.textContent = "Texto del recuerdo / Transcripción editable (opcional):";
     if (descInput) descInput.required = false;
-    submitBtn.textContent = "☁️ Guardar Carta / Documento";
+    submitBtn.textContent = "☁️ Guardar Recuerdo";
   } else if (mediaType === "audio") {
     if (fileInput) fileInput.accept = "audio/*";
-    if (dropText) dropText.innerHTML = "🎙️ <strong>Elegir archivo de audio (.mp3, .wav, .m4a, .ogg) o grabar abajo</strong>";
+    if (dropText) dropText.innerHTML = "🎙️ <strong>Elegir archivo de audio (.mp3, .wav, .m4a, .ogg · máx. 10 min) o grabar abajo</strong>";
     descLabel.firstChild.textContent = "Nota o descripción breve del audio (opcional):";
     if (descInput) descInput.required = false;
     submitBtn.textContent = "🎙️ Subir Audio al Drive";
@@ -5675,28 +5804,30 @@ function setupOcrReviewModal() {
     const member = state.members.find((m) => m.id === state.ocrReviewMemberId);
     const letter = member?.letters?.find((l) => l.id === state.ocrReviewLetterId);
     const imgSrc = letter?.scanImageUrl || letter?.enhancedScanUrl;
-    if (!imgSrc) {
-      showToast("⚠️ Esta carta no tiene imagen escaneada adjunta para OCR.");
+    const mediaSrc = imgSrc || letter?.customAudioUrl;
+    if (!mediaSrc) {
+      showToast("⚠️ Este recuerdo no tiene imagen escaneada ni audio adjunto para procesar.");
       return;
     }
 
     const useCloud = Boolean(document.getElementById("modal-ocr-cloud-toggle")?.checked);
     btnRerun.disabled = true;
-    if (progressLabel) progressLabel.textContent = "Cargando imagen...";
+    if (progressLabel) progressLabel.textContent = imgSrc ? "Cargando imagen..." : "Cargando audio...";
     try {
-      const resp = await fetch(imgSrc);
+      const resp = await fetch(mediaSrc);
       const blob = await resp.blob();
       const dataUrl = await new Promise((resolve) => {
         const reader = new FileReader();
         reader.onload = (ev) => resolve(ev.target.result);
         reader.readAsDataURL(blob);
       });
+      const fname = imgSrc ? "" : (mediaSrc.split("/").pop() || "audio.mp3");
       const res = await runHybridOCR(
         dataUrl,
         (_, msg) => {
           if (progressLabel) progressLabel.textContent = msg;
         },
-        "",
+        fname,
         useCloud
       );
       if (res.text) {
@@ -5706,7 +5837,7 @@ function setupOcrReviewModal() {
         if (progressLabel) progressLabel.textContent = res.error || "Sin texto detectado";
       }
     } catch (_) {
-      if (progressLabel) progressLabel.textContent = "Error al leer imagen";
+      if (progressLabel) progressLabel.textContent = "Error al procesar el recuerdo";
     } finally {
       btnRerun.disabled = false;
     }
@@ -5783,16 +5914,26 @@ function openOcrReviewModal(memberId, letterId) {
   }
 
   const imgEl = document.getElementById("ocr-review-image");
+  const audioEl = document.getElementById("ocr-review-audio-preview");
   const noImgEl = document.getElementById("ocr-review-no-image");
   const srcImg = letter.enhancedScanUrl || letter.scanImageUrl;
+  const srcAudio = letter.customAudioUrl;
   if (srcImg) {
     imgEl.src = srcImg;
     imgEl.classList.remove("hidden");
-    noImgEl.classList.add("hidden");
   } else {
     imgEl.classList.add("hidden");
-    noImgEl.classList.remove("hidden");
   }
+  if (audioEl) {
+    if (srcAudio) {
+      audioEl.src = srcAudio;
+      audioEl.classList.remove("hidden");
+    } else {
+      audioEl.src = "";
+      audioEl.classList.add("hidden");
+    }
+  }
+  noImgEl.classList.toggle("hidden", Boolean(srcImg || srcAudio));
 
   document.getElementById("ocr-review-textarea").value = (letter.paragraphs || []).join("\n\n");
   document.getElementById("ocr-modal-progress").textContent = "";

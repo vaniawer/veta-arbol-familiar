@@ -2567,6 +2567,152 @@ class FamilyTreeServerTests(unittest.TestCase):
             self.assertEqual(contacts[0]["href"], "mailto:test@example.org")
             self.assertEqual(contacts[1]["href"], "https://t.me/demo_user")
 
+    def test_recuerdos_audio_transcription_limit_and_approval(self):
+        """Recuerdos en audio: transcripción Gemini editable, límite 10 min, solicitud de Co-editor y fallback oculto."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            tmp_state = tmp_path / "familia_estado.json"
+            with mock.patch.object(server, "STATE_FILE", tmp_state), mock.patch.object(
+                server, "UPLOADS_DIR", tmp_path / "uploads"
+            ), mock.patch.object(server, "PUBLIC_DIR", tmp_path), mock.patch.dict(
+                os.environ, {"GEMINI_API_KEY": "SERVER-KEY-TEST"}, clear=False
+            ):
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FamilyTreeHandler)
+                port = httpd.server_address[1]
+                th = threading.Thread(target=httpd.serve_forever, daemon=True)
+                th.start()
+                base_url = f"http://127.0.0.1:{port}"
+                owner_ck = _auth_cookie("martin.alvarez@gmail.com")
+                co_ck = _auth_cookie("elena.conti@gmail.com")
+
+                def post_json(path, payload, cookie_hdr=None):
+                    hdrs = {"Content-Type": "application/json"}
+                    if cookie_hdr:
+                        hdrs["Cookie"] = cookie_hdr
+                    req = urllib.request.Request(
+                        f"{base_url}{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=hdrs,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                class _FakeResp:
+                    def __init__(self, payload):
+                        self._b = json.dumps(payload).encode("utf-8")
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *args):
+                        return False
+                    def read(self):
+                        return self._b
+
+                captured_gemini = []
+                real_urlopen = urllib.request.urlopen
+
+                def fake_urlopen(req, timeout=60):
+                    url_str = req.full_url if hasattr(req, "full_url") else str(req)
+                    if url_str.startswith(base_url):
+                        return real_urlopen(req, timeout=timeout)
+                    captured_gemini.append(json.loads(req.data.decode("utf-8")))
+                    return _FakeResp({"candidates": [{"content": {"parts": [{"text": "Relato del abuelo.\n\nSegundo párrafo."}]}}]})
+
+                audio_b64 = "data:audio/ogg;base64," + base64.b64encode(b"OggS\x00\x02dummy").decode("ascii")
+                try:
+                    # 1. Propietario transcribe nota de voz OGG vía /api/ocr (<= 10 min)
+                    with mock.patch.object(server, "probe_audio_duration", return_value=45.0), mock.patch.object(
+                        server.urllib.request, "urlopen", side_effect=fake_urlopen
+                    ):
+                        ocr_res = post_json(
+                            "/api/ocr",
+                            {"dataUrl": audio_b64, "filename": "nota.ogg", "useCloud": True},
+                            cookie_hdr=owner_ck,
+                        )
+                    self.assertTrue(ocr_res["ok"])
+                    self.assertTrue(ocr_res["isAudio"])
+                    self.assertIn("Relato del abuelo.", ocr_res["serverText"])
+                    inline = captured_gemini[0]["contents"][0]["parts"][1]["inline_data"]
+                    self.assertEqual(inline["mime_type"], "audio/ogg")
+
+                    # 2. Límite estricto de 10 minutos (650s rechazado en /api/ocr y en /api/family/upload)
+                    with mock.patch.object(server, "probe_audio_duration", return_value=650.0):
+                        with self.assertRaises(urllib.error.HTTPError) as ctx_dur_ocr:
+                            post_json(
+                                "/api/ocr",
+                                {"dataUrl": audio_b64, "filename": "largo.ogg", "useCloud": True},
+                                cookie_hdr=owner_ck,
+                            )
+                        self.assertEqual(ctx_dur_ocr.exception.code, 400)
+                        ctx_dur_ocr.exception.close()
+
+                        with self.assertRaises(urllib.error.HTTPError) as ctx_dur_up:
+                            post_json(
+                                "/api/family/upload",
+                                {
+                                    "memberId": "abuelo-pat",
+                                    "mediaType": "letter",
+                                    "title": "Audio Largo",
+                                    "date": "2026",
+                                    "fileName": "largo.ogg",
+                                    "dataUrl": audio_b64,
+                                },
+                                cookie_hdr=owner_ck,
+                            )
+                        self.assertEqual(ctx_dur_up.exception.code, 400)
+                        ctx_dur_up.exception.close()
+
+                    # 3. Co-editor sin clave sube Recuerdo en audio y solicita transcripción al Propietario
+                    with mock.patch.object(server, "probe_audio_duration", return_value=30.0):
+                        up_co = post_json(
+                            "/api/family/upload",
+                            {
+                                "memberId": "abuelo-pat",
+                                "mediaType": "letter",
+                                "title": "Voz del Abuelo",
+                                "date": "1998",
+                                "description": "",
+                                "fileName": "voz.ogg",
+                                "dataUrl": audio_b64,
+                                "requestCloudTranscription": True,
+                            },
+                            cookie_hdr=co_ck,
+                        )
+                    self.assertEqual(up_co["status"], "pending_approval")
+                    new_ltr = up_co["member"]["letters"][-1]
+                    self.assertTrue(bool(new_ltr.get("customAudioUrl")))
+                    self.assertIsNone(new_ltr.get("scanImageUrl"))
+                    req_audio = next(r for r in up_co["pendingApprovals"] if r.get("targetLetterId") == new_ltr["id"])
+                    self.assertEqual(req_audio.get("mediaKind"), "audio")
+
+                    with mock.patch.object(server, "probe_audio_duration", return_value=30.0), mock.patch.object(
+                        server.urllib.request, "urlopen", side_effect=fake_urlopen
+                    ):
+                        app_res = post_json(
+                            "/api/family/resolve-approval",
+                            {"requestId": req_audio["id"], "decision": "approve"},
+                            cookie_hdr=owner_ck,
+                        )
+                    self.assertTrue(app_res["ok"])
+                    m_after = next(m for m in app_res["data"]["members"] if m["id"] == "abuelo-pat")
+                    l_after = next(l for l in m_after["letters"] if l["id"] == new_ltr["id"])
+                    self.assertEqual(l_after["ocrStatus"], "pending_review")
+                    self.assertEqual(l_after["paragraphs"], ["Relato del abuelo.", "Segundo párrafo."])
+
+                    # 4. Fallback local oculto: inactivo por defecto, activo solo con LOCAL_STT_FALLBACK=1
+                    with mock.patch.object(server, "probe_audio_duration", return_value=20.0):
+                        res_no_fb = server.transcribe_audio_via_gemini(b"OggS", "audio/ogg", None, ext=".ogg")
+                        self.assertFalse(res_no_fb["ok"])
+                        with mock.patch.dict(os.environ, {"LOCAL_STT_FALLBACK": "1"}), mock.patch.object(
+                            server, "_transcribe_audio_local_fallback", return_value={"ok": True, "text": "Texto local", "engine": "local:stt"}
+                        ):
+                            res_fb = server.transcribe_audio_via_gemini(b"OggS", "audio/ogg", None, ext=".ogg")
+                            self.assertTrue(res_fb["ok"])
+                            self.assertEqual(res_fb["text"], "Texto local")
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
