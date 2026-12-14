@@ -89,6 +89,27 @@ def get_gemini_api_key():
     return (os.environ.get("GEMINI_API_KEY") or "").strip()
 
 
+def get_gemini_model():
+    return (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
+
+
+def _format_gemini_http_error(exc, action_label="consultar"):
+    if exc.code == 429:
+        return "Cuota gratuita por minuto de Google Gemini alcanzada; reintentá en 1 minuto."
+    if exc.code == 404:
+        return f"El modelo '{get_gemini_model()}' no está disponible en Google Gemini (ajustá GEMINI_MODEL en .env)."
+    if exc.code in (400, 401, 403):
+        try:
+            err_raw = exc.read().decode("utf-8", errors="replace")
+            msg = ((json.loads(err_raw).get("error") or {}).get("message") or "").strip()
+            if msg and "API key not valid" not in msg:
+                return f"Error de Google Gemini ({exc.code}): {msg[:180]}"
+        except Exception:
+            pass
+        return "Clave de Google Gemini inválida o sin permisos en Google AI Studio."
+    return f"Error HTTP {exc.code} al {action_label} con Google Gemini."
+
+
 def _find_edge_tts_bin():
     found = shutil.which("edge-tts")
     if found:
@@ -394,7 +415,7 @@ def transcribe_audio_via_gemini(raw_bytes, mime_type, api_key, engine_tag="gemin
         }
 
     b64_audio = base64.b64encode(send_bytes).decode("ascii")
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{get_gemini_model()}:generateContent"
     payload = json.dumps(
         {
             "contents": [
@@ -422,14 +443,12 @@ def transcribe_audio_via_gemini(raw_bytes, mime_type, api_key, engine_tag="gemin
             return {"ok": False, "error": "Google Gemini no devolvió texto legible para este audio."}
         return {"ok": True, "text": text, "engine": engine_tag}
     except urllib.error.HTTPError as exc:
-        if exc.code == 429:
-            return {"ok": False, "error": "Cuota gratuita por minuto de Google Gemini alcanzada; reintentá en 1 minuto."}
-        if exc.code in (400, 401, 403):
-            return {"ok": False, "error": "Clave de Google Gemini inválida o sin permisos en Google AI Studio."}
+        if exc.code in (400, 401, 403, 404, 429):
+            return {"ok": False, "error": _format_gemini_http_error(exc, "transcribir")}
         local_res = _transcribe_audio_local_fallback(send_bytes, ext=ext)
         if local_res.get("ok"):
             return local_res
-        return {"ok": False, "error": f"Error HTTP {exc.code} al transcribir con Google Gemini."}
+        return {"ok": False, "error": _format_gemini_http_error(exc, "transcribir")}
     except Exception as exc:
         local_res = _transcribe_audio_local_fallback(send_bytes, ext=ext)
         if local_res.get("ok"):
@@ -2190,7 +2209,7 @@ def _ocr_via_gemini(b64_jpg, api_key, engine_tag="gemini:owner"):
     if not api_key:
         return {"ok": False, "error": "Clave de Google Gemini no configurada."}
     # shortcut: sin retry multi-modelo ante 429, avisar para reintentar en 1 minuto
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{get_gemini_model()}:generateContent"
     payload = json.dumps(
         {
             "contents": [
@@ -2218,11 +2237,7 @@ def _ocr_via_gemini(b64_jpg, api_key, engine_tag="gemini:owner"):
             return {"ok": False, "error": "Google Gemini no devolvió texto legible para esta imagen."}
         return {"ok": True, "text": text, "engine": engine_tag}
     except urllib.error.HTTPError as exc:
-        if exc.code == 429:
-            return {"ok": False, "error": "Cuota gratuita por minuto de Google Gemini alcanzada; reintentá en 1 minuto."}
-        if exc.code in (400, 401, 403):
-            return {"ok": False, "error": "Clave de Google Gemini inválida o sin permisos en Google AI Studio."}
-        return {"ok": False, "error": f"Error HTTP {exc.code} al consultar Google Gemini."}
+        return {"ok": False, "error": _format_gemini_http_error(exc, "consultar")}
     except Exception as exc:
         return {"ok": False, "error": f"No se pudo conectar con Google Gemini: {exc}"}
 

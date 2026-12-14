@@ -25,7 +25,7 @@ Aplicación web local y PWA instalable para explorar, preservar y editar de form
 ### ✍️ OCR Inteligente para Cartas Impresas y Manuscritas (Local + Nube)
 - **Procesamiento 100 % local y privado con Ollama (`gemma3:4b`):** Reconocimiento de letra cursiva/manuscrita y texto impreso acelerado por GPU (Vulkan/ROCm/CUDA) o CPU en tu propio equipo, con fallback rápido sin bloquear el servidor si Ollama está apagado.
 - **Fallback gratuito local:** Extracción directa de texto en `.pdf` (`pdftotext`), `.doc`/`.docx` (`antiword`/`catdoc`/XML) y OCR con `tesseract` si está instalado.
-- **Procesamiento en la nube con Google Gemini (`gemini-2.5-flash`):**
+- **Procesamiento en la nube con Google Gemini (`gemini-3.5-flash-lite`):**
   - El **Propietario** puede usar su propia `GEMINI_API_KEY` (configurada en `.env`, nunca expuesta al navegador).
   - Los **Co-editores** nunca consumen la cuota del Propietario sin permiso: pueden ingresar su propia clave temporal (**BYOK efímero** vía header `X-User-Gemini-Key`, nunca guardada en disco) o enviar una **solicitud de transcripción en la nube** que el Propietario aprueba con un clic.
 
