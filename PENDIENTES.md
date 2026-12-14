@@ -469,3 +469,11 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 - **Descripción:** Mover `#upload-queue-widget` justo encima de `.minimap-card` con su mismo ancho (`165px` en escritorio) para evitar solapamiento visual.
 - **Archivos involucrados:**
   - `public/styles.css`, `public/app.js`, `public/index.html`, `public/sw.js` (`v20`)
+
+---
+
+## 48. Voces neurales gratuitas (`edge-tts`) con 2 voces claras y fix de doble reproducción
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Simplificar el selector a 2 voces claras (**Masculina** / **Femenina**) usando `edge-tts` (`es-AR-TomasNeural` / `es-AR-ElenaNeural`) con caché en memoria y fallback afinado en `espeak-ng` (`es-419+m3` / `es-419+f4`). Corregir la doble reproducción en `playSpanishAudioWithFallback()` y precargar `#member-voice-select` al editar familiares.
+- **Archivos involucrados:**
+  - `server.py` (`synthesize_tts_audio()`, `_find_edge_tts_bin()`, `GET /api/tts`), `public/index.html`, `public/app.js`, `public/sw.js` (`v21`), `test_server.py`

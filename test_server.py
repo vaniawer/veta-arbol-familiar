@@ -2409,6 +2409,90 @@ class FamilyTreeServerTests(unittest.TestCase):
                     httpd.shutdown()
                     httpd.server_close()
 
+    def test_tts_edge_neural_cache_and_espeak_fallback(self):
+        """TTS: edge-tts neural (Masculina/Femenina) con caché RAM y fallback afinado a espeak-ng."""
+        server._TTS_CACHE.clear()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            tmp_state = tmp_path / "familia_estado.json"
+            with mock.patch.object(server, "STATE_FILE", tmp_state), mock.patch.object(
+                server, "UPLOADS_DIR", tmp_path / "uploads"
+            ), mock.patch.object(server, "PUBLIC_DIR", tmp_path):
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FamilyTreeHandler)
+                port = httpd.server_address[1]
+                th = threading.Thread(target=httpd.serve_forever, daemon=True)
+                th.start()
+                base_url = f"http://127.0.0.1:{port}"
+                owner_ck = _auth_cookie("martin.alvarez@gmail.com")
+                try:
+                    # 1. edge-tts activo: Femenina -> es-AR-ElenaNeural + caché RAM en 2ª llamada
+                    edge_calls = []
+
+                    def fake_edge_run(cmd, **kwargs):
+                        edge_calls.append(cmd)
+                        out_idx = cmd.index("--write-media") + 1
+                        Path(cmd[out_idx]).write_bytes(b"ID3FAKE_MP3")
+                        return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+                    with mock.patch.object(server, "_find_edge_tts_bin", return_value="/usr/local/bin/edge-tts"), mock.patch.object(
+                        server.subprocess, "run", side_effect=fake_edge_run
+                    ):
+                        req_f1 = urllib.request.Request(
+                            f"{base_url}/api/tts?text=Hola&voice=es-419%2Bf2",
+                            headers={"Cookie": owner_ck},
+                        )
+                        with urllib.request.urlopen(req_f1, timeout=5) as r1:
+                            self.assertEqual(r1.status, 200)
+                            self.assertEqual(r1.headers.get("Content-Type"), "audio/mpeg")
+                            self.assertEqual(r1.read(), b"ID3FAKE_MP3")
+                        self.assertEqual(len(edge_calls), 1)
+                        self.assertIn("es-AR-ElenaNeural", edge_calls[0])
+
+                        # Segunda llamada idéntica responde desde _TTS_CACHE sin volver a ejecutar subproceso
+                        with urllib.request.urlopen(req_f1, timeout=5) as r2:
+                            self.assertEqual(r2.read(), b"ID3FAKE_MP3")
+                        self.assertEqual(len(edge_calls), 1)
+
+                        req_m1 = urllib.request.Request(
+                            f"{base_url}/api/tts?text=Hola&voice=es-419%2Bm1",
+                            headers={"Cookie": owner_ck},
+                        )
+                        with urllib.request.urlopen(req_m1, timeout=5) as rm:
+                            self.assertEqual(rm.headers.get("Content-Type"), "audio/mpeg")
+                        self.assertIn("es-AR-TomasNeural", edge_calls[1])
+
+                    # 2. Fallback a espeak-ng afinado (Femenina f4 pitch 64 / Masculina m3 pitch 40)
+                    server._TTS_CACHE.clear()
+                    espeak_calls = []
+
+                    def fake_espeak_run(cmd, **kwargs):
+                        espeak_calls.append(cmd)
+                        return mock.Mock(returncode=0, stdout=b"RIFFFAKE_WAV", stderr=b"")
+
+                    with mock.patch.object(server, "_find_edge_tts_bin", return_value=None), mock.patch.object(
+                        server.subprocess, "run", side_effect=fake_espeak_run
+                    ):
+                        req_ef = urllib.request.Request(
+                            f"{base_url}/api/tts?text=Carta&voice=es-419%2Bf1",
+                            headers={"Cookie": owner_ck},
+                        )
+                        with urllib.request.urlopen(req_ef, timeout=5) as ref:
+                            self.assertEqual(ref.headers.get("Content-Type"), "audio/wav")
+                            self.assertEqual(ref.read(), b"RIFFFAKE_WAV")
+                        self.assertEqual(espeak_calls[0][:7], ["espeak-ng", "-v", "es-419+f4", "-s", "142", "-p", "64"])
+
+                        req_em = urllib.request.Request(
+                            f"{base_url}/api/tts?text=Carta&voice=es-419%2Bm1",
+                            headers={"Cookie": owner_ck},
+                        )
+                        with urllib.request.urlopen(req_em, timeout=5) as rem:
+                            self.assertEqual(rem.headers.get("Content-Type"), "audio/wav")
+                        self.assertEqual(espeak_calls[1][:7], ["espeak-ng", "-v", "es-419+m3", "-s", "138", "-p", "40"])
+                finally:
+                    server._TTS_CACHE.clear()
+                    httpd.shutdown()
+                    httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -209,15 +209,16 @@ function escapeHTML(val) {
 
 function getMemberVoiceConfig(member) {
   const cfg = (member && member.voiceProfile) || {};
-  const espeakVoice = cfg.espeakVoice || cfg.preset || "es-419+m1";
-  const rawSpeed = Number(cfg.espeakSpeed || cfg.rate || 138);
-  const espeakSpeed = rawSpeed < 10 ? Math.round(rawSpeed * 140) : Math.round(rawSpeed);
-  const rawPitch = Number(cfg.espeakPitch || cfg.pitch || 48);
-  const espeakPitch = rawPitch < 10 ? Math.round(rawPitch * 48) : Math.max(25, Math.min(75, Math.round(rawPitch)));
+  const rawVoice = String(cfg.espeakVoice || cfg.preset || "es-419+m3");
+  const isFemale = rawVoice.toLowerCase().includes("+f");
+  const espeakVoice = isFemale ? "es-419+f4" : "es-419+m3";
+  const espeakSpeed = isFemale ? 142 : 138;
+  const espeakPitch = isFemale ? 64 : 40;
   return {
     espeakVoice,
     espeakSpeed,
     espeakPitch,
+    isFemale,
     label: cfg.label || `Voz en español de ${member?.name || "Familiar"}`,
     sampleSource: cfg.sampleSource || cfg.timbreDescription || "Síntesis de voz familiar"
   };
@@ -2125,15 +2126,22 @@ function renderMemberLetters(member) {
 /* ==========================================================================
    MOTOR DE VOZ EN ESPAÑOL (ARCHIVOS WAV + ESPEAK-NG EN SERVIDOR + FALLBACK)
    ========================================================================== */
-function getSpanishBrowserVoice() {
+function getSpanishBrowserVoice(isFemale = false) {
   if (!("speechSynthesis" in window)) return null;
   const voices = window.speechSynthesis.getVoices() || [];
+  const esVoices = voices.filter(
+    (v) => (v.lang && v.lang.toLowerCase().startsWith("es")) || /spanish|español/i.test(v.name || "")
+  );
+  if (esVoices.length === 0) return null;
+  const genderRegex = isFemale
+    ? /elena|sabina|helena|paulina|m[oó]nica|luciana|laura|sof[ií]a|dalia|valentina|female|mujer/i
+    : /tom[aá]s|jorge|ra[uú]l|pablo|diego|carlos|[aá]lvaro|male|hombre/i;
   return (
-    voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("es-419")) ||
-    voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("es-ar")) ||
-    voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("es-mx")) ||
-    voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("es")) ||
-    voices.find((v) => /spanish|español/i.test(v.name || "")) ||
+    esVoices.find((v) => genderRegex.test(v.name || "")) ||
+    esVoices.find((v) => v.lang && v.lang.toLowerCase().startsWith("es-ar")) ||
+    esVoices.find((v) => v.lang && v.lang.toLowerCase().startsWith("es-419")) ||
+    esVoices.find((v) => v.lang && v.lang.toLowerCase().startsWith("es-mx")) ||
+    esVoices[0] ||
     null
   );
 }
@@ -2142,48 +2150,60 @@ if ("speechSynthesis" in window) {
   window.speechSynthesis.onvoiceschanged = () => getSpanishBrowserVoice();
 }
 
-function playSpanishAudioWithFallback(audioUrls, text, onEnded) {
+function playSpanishAudioWithFallback(audioUrls, text, onEnded, opts = {}) {
   let idx = 0;
+  const runId = state.speechRunId || 0;
+  const isFemale = Boolean(opts.isFemale);
 
   function tryNextUrl() {
+    if (runId !== (state.speechRunId || 0)) return;
     if (idx >= audioUrls.length) {
       if ("speechSynthesis" in window) {
         try {
           window.speechSynthesis.cancel();
           const utter = new SpeechSynthesisUtterance(text);
-          const esVoice = getSpanishBrowserVoice();
+          const esVoice = getSpanishBrowserVoice(isFemale);
           if (esVoice) utter.voice = esVoice;
           utter.lang = esVoice?.lang || "es-419";
-          utter.pitch = 1.0;
-          utter.rate = 0.92;
-          utter.onend = () => onEnded();
-          utter.onerror = () => onEnded();
+          utter.pitch = isFemale ? 1.12 : 0.88;
+          utter.rate = 0.96;
+          utter.onend = () => {
+            if (runId === (state.speechRunId || 0)) onEnded();
+          };
+          utter.onerror = () => {
+            if (runId === (state.speechRunId || 0)) onEnded();
+          };
           window.speechSynthesis.speak(utter);
           return;
         } catch (_) {}
       }
-      state.speechTimer = setTimeout(onEnded, Math.max(2000, text.length * 60));
+      state.speechTimer = setTimeout(() => {
+        if (runId === (state.speechRunId || 0)) onEnded();
+      }, Math.max(2000, text.length * 60));
       return;
     }
 
     const url = audioUrls[idx++];
     const audio = new Audio(url);
     state.currentAudio = audio;
+    let settled = false;
+
+    const failOnce = () => {
+      if (settled || runId !== (state.speechRunId || 0)) return;
+      settled = true;
+      if (state.currentAudio === audio) state.currentAudio = null;
+      tryNextUrl();
+    };
 
     audio.onended = () => {
+      if (settled || runId !== (state.speechRunId || 0)) return;
+      settled = true;
       if (state.currentAudio === audio) state.currentAudio = null;
       onEnded();
     };
 
-    audio.onerror = () => {
-      if (state.currentAudio === audio) state.currentAudio = null;
-      tryNextUrl();
-    };
-
-    audio.play().catch(() => {
-      if (state.currentAudio === audio) state.currentAudio = null;
-      tryNextUrl();
-    });
+    audio.onerror = failOnce;
+    audio.play().catch(failOnce);
   }
 
   tryNextUrl();
@@ -2201,7 +2221,7 @@ function speakLetter(member, letter, playBtn) {
   const paragraphsContainer = document.getElementById(`paragraphs-${letter.id}`);
   const pElements = paragraphsContainer ? Array.from(paragraphsContainer.querySelectorAll("p")) : [];
   const paragraphs = letter.paragraphs || [];
-  const { espeakVoice, espeakSpeed, espeakPitch } = getMemberVoiceConfig(member);
+  const { espeakVoice, espeakSpeed, espeakPitch, isFemale } = getMemberVoiceConfig(member);
 
   state.waveInterval = setInterval(() => {
     if (state.speakingLetterId !== letter.id) {
@@ -2231,16 +2251,15 @@ function speakLetter(member, letter, playBtn) {
     pElements[currentIdx]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
 
     const text = paragraphs[currentIdx];
-    const staticWavUrl = `./audio/${letter.id}-p${currentIdx}.wav`;
     const dynamicTtsUrl = `/api/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(espeakVoice)}&speed=${espeakSpeed}&pitch=${espeakPitch}`;
 
-    playSpanishAudioWithFallback([staticWavUrl, dynamicTtsUrl], text, () => {
+    playSpanishAudioWithFallback([dynamicTtsUrl], text, () => {
       if (state.speakingLetterId !== letter.id) return;
       state.speechTimer = setTimeout(() => {
         currentIdx++;
         readNextParagraph();
       }, 280);
-    });
+    }, { isFemale });
   }
 
   readNextParagraph();
@@ -2289,19 +2308,19 @@ function speakTextWithMemberVoice(member, paragraphs, tempId, playBtn = null) {
   stopVoicePlayback();
   state.speakingLetterId = tempId;
   if (playBtn) playBtn.textContent = "⏸";
-  const { espeakVoice, espeakSpeed, espeakPitch } = getMemberVoiceConfig(member);
+  const { espeakVoice, espeakSpeed, espeakPitch, isFemale } = getMemberVoiceConfig(member);
   const text = paragraphs.join(" ");
 
-  const staticBioWav = `./audio/bio-${member.id}.wav`;
   const dynamicTtsUrl = `/api/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(espeakVoice)}&speed=${espeakSpeed}&pitch=${espeakPitch}`;
 
   showToast(`🔊 Reproduciendo voz en español de ${member.name}...`);
-  playSpanishAudioWithFallback([staticBioWav, dynamicTtsUrl], text, () => {
+  playSpanishAudioWithFallback([dynamicTtsUrl], text, () => {
     stopVoicePlayback();
-  });
+  }, { isFemale });
 }
 
 function stopVoicePlayback() {
+  state.speechRunId = (state.speechRunId || 0) + 1;
   state.speakingLetterId = null;
   if (state.waveInterval) {
     clearInterval(state.waveInterval);
@@ -2313,6 +2332,8 @@ function stopVoicePlayback() {
   }
   if (state.currentAudio) {
     try {
+      state.currentAudio.onended = null;
+      state.currentAudio.onerror = null;
       state.currentAudio.pause();
       state.currentAudio.currentTime = 0;
     } catch (_) {}
@@ -6689,6 +6710,11 @@ function openMemberModal(opts = {}) {
     populateGenerationSelectOptions(member.generation ?? 3);
     document.getElementById("member-branch-select").value = member.branch || "ninguna";
     document.getElementById("member-color-select").value = member.avatarColor || "#8C5A3C";
+    const voiceSel = document.getElementById("member-voice-select");
+    if (voiceSel) {
+      const savedVoice = String(member.voiceProfile?.espeakVoice || "").toLowerCase();
+      voiceSel.value = savedVoice.includes("+f") ? "es-419+f4|142|64" : "es-419+m3|138|40";
+    }
     document.getElementById("member-birth-input").value = member.birthYear || "";
     document.getElementById("member-death-input").value = member.deathYear || "Presente";
     const aliveCheck = document.getElementById("member-alive-check");

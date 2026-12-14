@@ -61,6 +61,9 @@ MAX_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB máximo para carga binaria 
 GITHUB_REPO_URL = "https://github.com/vaniawer/veta-arbol-familiar"
 WEB_COMPATIBLE_VIDEO_CODECS = {"h264", "vp8", "vp9", "av1"}
 DATA_LOCK = threading.RLock()
+_TTS_CACHE = {}
+_TTS_CACHE_LOCK = threading.Lock()
+_TTS_CACHE_MAX = 64
 OLLAMA_URL = (os.environ.get("OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_CONNECT_TIMEOUT = float(os.environ.get("OLLAMA_CONNECT_TIMEOUT") or "2.0")
 SESSION_TTL_SECONDS = 30 * 24 * 3600
@@ -77,6 +80,73 @@ HANDWRITING_OCR_PROMPT = (
 
 def get_gemini_api_key():
     return (os.environ.get("GEMINI_API_KEY") or "").strip()
+
+
+def _find_edge_tts_bin():
+    found = shutil.which("edge-tts")
+    if found:
+        return found
+    candidate = Path.home() / ".local" / "bin" / "edge-tts"
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    return None
+
+
+def synthesize_tts_audio(text, voice="es-419+m3", speed=138, pitch=40):
+    """Sintetiza voz en español usando edge-tts (neural) con caché RAM y fallback afinado a espeak-ng."""
+    is_female = "+f" in str(voice or "").lower()
+    cache_key = (text, "f" if is_female else "m")
+    with _TTS_CACHE_LOCK:
+        cached = _TTS_CACHE.get(cache_key)
+        if cached:
+            return cached
+
+    edge_bin = _find_edge_tts_bin()
+    if edge_bin:
+        edge_voice = "es-AR-ElenaNeural" if is_female else "es-AR-TomasNeural"
+        tmp_path = None
+        try:
+            # shortcut: edge-tts usa endpoint público de Microsoft Edge; si falla cae a espeak-ng (migrar a Piper local si deja de funcionar).
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+                tmp_path = tmp.name
+            proc = subprocess.run(
+                [edge_bin, "--voice", edge_voice, "--text", text, "--write-media", tmp_path],
+                capture_output=True,
+                timeout=12,
+            )
+            if proc.returncode == 0 and os.path.isfile(tmp_path):
+                mp3_bytes = Path(tmp_path).read_bytes()
+                if mp3_bytes:
+                    result = ("audio/mpeg", mp3_bytes)
+                    with _TTS_CACHE_LOCK:
+                        if len(_TTS_CACHE) >= _TTS_CACHE_MAX:
+                            _TTS_CACHE.pop(next(iter(_TTS_CACHE)))
+                        _TTS_CACHE[cache_key] = result
+                    return result
+        except Exception:
+            pass
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    espeak_voice = "es-419+f4" if is_female else "es-419+m3"
+    espeak_speed = 142 if is_female else 138
+    espeak_pitch = 64 if is_female else 40
+    proc = subprocess.run(
+        ["espeak-ng", "-v", espeak_voice, "-s", str(espeak_speed), "-p", str(espeak_pitch), "--stdout", text],
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    result = ("audio/wav", proc.stdout)
+    with _TTS_CACHE_LOCK:
+        if len(_TTS_CACHE) >= _TTS_CACHE_MAX:
+            _TTS_CACHE.pop(next(iter(_TTS_CACHE)))
+        _TTS_CACHE[cache_key] = result
+    return result
 
 
 def get_project_contact_url():
@@ -2672,29 +2742,13 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             pitch = max(25, min(75, pitch))
 
             try:
-                proc = subprocess.run(
-                    [
-                        "espeak-ng",
-                        "-v",
-                        voice,
-                        "-s",
-                        str(speed),
-                        "-p",
-                        str(pitch),
-                        "--stdout",
-                        text,
-                    ],
-                    capture_output=True,
-                    timeout=10,
-                    check=True,
-                )
-                wav_bytes = proc.stdout
+                ctype, audio_bytes = synthesize_tts_audio(text, voice=voice, speed=speed, pitch=pitch)
                 self.send_response(200)
-                self.send_header("Content-Type", "audio/wav")
-                self.send_header("Content-Length", str(len(wav_bytes)))
-                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(audio_bytes)))
+                self.send_header("Cache-Control", "private, max-age=3600")
                 self.end_headers()
-                self.wfile.write(wav_bytes)
+                self.wfile.write(audio_bytes)
                 return
             except Exception as e:
                 return self._send_json({"ok": False, "error": str(e)}, 500)
