@@ -1,0 +1,11 @@
+[Unit]
+Description=Respaldo automatico de Arbol Familiar hacia Google Drive (rclone)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=<TU_USUARIO>
+Environment=REPO_DIR=<RUTA_REPO>
+Environment=RCLONE_REMOTE=gdrive:ArbolFamiliarBackup
+ExecStart=<RUTA_REPO>/deploy/backup-gdrive.sh

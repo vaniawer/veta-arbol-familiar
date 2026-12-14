@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Copia incremental y versionada hacia Google Drive usando rclone.
+# Requisitos:
+#   1. Configurar un remoto rclone llamado "gdrive" (o ajustar RCLONE_REMOTE).
+#   2. Ajustar REPO_DIR a la ruta donde clonaste el repositorio en el servidor.
+
+REPO_DIR="${REPO_DIR:-/opt/veta-arbol-familiar}"
+RCLONE_REMOTE="${RCLONE_REMOTE:-gdrive:ArbolFamiliarBackup}"
+STAMP="$(date +%Y-%m-%d_%H-%M)"
+TMP_SNAP="$(mktemp -d)"
+trap 'rm -rf "$TMP_SNAP"' EXIT
+
+# Respaldo consistente de los JSON de base de datos familiar (sin .session_secret)
+mkdir -p "$TMP_SNAP/data"
+find "$REPO_DIR/data" -maxdepth 1 -type f -name '*.json' -exec cp -p {} "$TMP_SNAP/data/" \;
+
+# Copia diaria con histórico de 30 días en Drive + espejo actual de data/ y uploads/
+rclone copy "$TMP_SNAP/data" "$RCLONE_REMOTE/snapshots/$STAMP" --quiet
+rclone sync "$TMP_SNAP/data" "$RCLONE_REMOTE/current/data" --quiet
+rclone sync "$REPO_DIR/public/uploads" "$RCLONE_REMOTE/current/uploads" --quiet
+
+# Podar snapshots de base de datos mayores a 30 días en Google Drive
+rclone delete "$RCLONE_REMOTE/snapshots" --min-age 30d --rmdirs --quiet || true

@@ -90,6 +90,19 @@ const state = {
   currentTreeId: "default",
   previousTree: null,
   availableTrees: [],
+  treeAccessMeta: {
+    canCreateDirectly: false,
+    isGoogleAccount: false,
+    githubRepoUrl: "https://github.com/vaniawer/veta-arbol-familiar",
+    pendingTreeRequests: [],
+    rejectedTreeRequests: []
+  },
+  uploadQueue: [],
+  uploadQueueRunning: false,
+  pendingUploadFile: null,
+  placeMap: null,
+  placeMarker: null,
+  leafletPromise: null,
 
   // Grabación de audio en vivo (Android / iOS / PC)
   mediaRecorder: null,
@@ -563,6 +576,13 @@ async function fetchTreesList() {
     const json = await res.json();
     if (json.ok && Array.isArray(json.trees)) {
       state.availableTrees = json.trees;
+      state.treeAccessMeta = {
+        canCreateDirectly: Boolean(json.canCreateDirectly),
+        isGoogleAccount: Boolean(json.isGoogleAccount),
+        githubRepoUrl: json.githubRepoUrl || "https://github.com/vaniawer/veta-arbol-familiar",
+        pendingTreeRequests: Array.isArray(json.pendingTreeRequests) ? json.pendingTreeRequests : [],
+        rejectedTreeRequests: Array.isArray(json.rejectedTreeRequests) ? json.rejectedTreeRequests : []
+      };
       renderTreeSelector();
     }
   } catch (_) {}
@@ -1586,7 +1606,16 @@ function openMemberDrawer(memberId) {
   document.getElementById("drawer-name").textContent = member.name;
   document.getElementById("drawer-nickname").textContent = `“${member.nickname}” · ${member.occupation}`;
 
-  document.getElementById("bio-birthplace").textContent = member.birthPlace || "—";
+  const bpEl = document.getElementById("bio-birthplace");
+  if (bpEl) {
+    const placeTxt = (member.birthPlace || "").trim();
+    if (placeTxt) {
+      const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(placeTxt)}`;
+      bpEl.innerHTML = `<a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" class="underline text-terracotta" title="Ver en Google Maps">${escapeHTML(placeTxt)} 📍</a>`;
+    } else {
+      bpEl.textContent = "—";
+    }
+  }
   document.getElementById("bio-occupation").textContent = member.occupation || "—";
   document.getElementById("bio-text").textContent = member.bio || "";
 
@@ -2655,12 +2684,32 @@ function setupPhotoLightbox() {
   });
 }
 
+function getMobileConnectionInfo() {
+  const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  if (!conn) return { isMobileOrConstrained: false, label: "" };
+  const type = String(conn.type || "").toLowerCase();
+  const eff = String(conn.effectiveType || "").toLowerCase();
+  const saveData = Boolean(conn.saveData);
+  const isCellular = type === "cellular";
+  const isSlow = ["slow-2g", "2g", "3g"].includes(eff);
+  if (isCellular || saveData || isSlow) {
+    const reason = saveData
+      ? "Ahorro de datos activo"
+      : isCellular
+      ? `Red móvil (${eff || "datos"})`
+      : `Conexión lenta (${eff})`;
+    return { isMobileOrConstrained: true, label: reason };
+  }
+  return { isMobileOrConstrained: false, label: "" };
+}
+
 function renderMemberVideos(member) {
   const container = document.getElementById("videos-container");
   const videos = member.videos || [];
+  const connInfo = getMobileConnectionInfo();
   const addVideoBtn = canCurrentUserEdit()
     ? `<div style="margin-bottom:10px;display:flex;justify-content:flex-end;">
-         <button class="btn-primary" id="btn-upload-video-inline">🎬 + Subir Video (Drive / YT)</button>
+         <button class="btn-primary" id="btn-upload-video-inline">🎬 + Subir / Enlazar Video</button>
        </div>`
     : "";
 
@@ -2674,32 +2723,83 @@ function renderMemberVideos(member) {
       addVideoBtn +
       videos
         .map((v) => {
-          const isYoutube = v.uploadedToYoutube !== false && Boolean(v.youtubeUnlistedId || v.uploadedToYoutube);
+          const isDriveVideo = v.videoProvider === "gdrive" || Boolean(v.driveVideoId || v.drivePreviewUrl);
+          const ytId = v.youtubeUnlistedId || "";
+          const isRealYoutube = Boolean(ytId) && !ytId.startsWith("yt-unlisted-");
+          const isYoutube = !isDriveVideo && v.uploadedToYoutube !== false && Boolean(ytId || v.uploadedToYoutube);
           const isPendingApproval = v.approvalStatus === "pending";
-          const sourceBadge = isYoutube
-            ? `🎬 YouTube Oculto (ID: ${escapeHTML(v.youtubeUnlistedId || "Activo")})`
-            : isPendingApproval
-            ? `⏳ Solo Drive · Esperando aprobación del Propietario`
-            : `☁️ Solo en Google Drive del Propietario`;
+          const sizeMb = v.sizeKB ? (v.sizeKB / 1024).toFixed(1) : "";
+          const sizeTag = sizeMb ? ` · ${sizeMb} MB` : "";
 
-          const videoPlayerBody = v.videoUrl
-            ? `<video src="${escapeHTML(v.videoUrl)}" controls preload="metadata" style="width:100%;max-height:200px;background:#000;"></video>`
-            : `
+          const sourceBadge = isDriveVideo
+            ? `📁 Google Drive (calidad adaptativa)`
+            : isYoutube
+            ? `🎬 YouTube Oculto (${escapeHTML(isRealYoutube ? ytId : "Enlace pendiente")})`
+            : isPendingApproval
+            ? `⏳ Esperando aprobación del Propietario${sizeTag}`
+            : `💾 Video en servidor${sizeTag}`;
+
+          const mobileWarnHTML = connInfo.isMobileOrConstrained
+            ? `<div class="mobile-data-warning">📶 <strong>${escapeHTML(connInfo.label)}:</strong> este video${sizeMb ? ` (~${sizeMb} MB)` : ""} consumirá datos al cargarse.</div>`
+            : "";
+
+          let videoPlayerBody = "";
+          if (isDriveVideo && (v.drivePreviewUrl || v.driveVideoId)) {
+            const driveSrc = v.drivePreviewUrl || `https://drive.google.com/file/d/${v.driveVideoId}/preview`;
+            videoPlayerBody = `
+              ${mobileWarnHTML}
               <div class="video-screen" id="vscreen-${escapeHTML(v.id)}">
-                <div style="font-size:30px;margin-bottom:6px;">${isYoutube ? "🎬" : "☁️"}</div>
+                <div style="font-size:28px;margin-bottom:4px;">📁</div>
                 <strong style="font-size:14px;">${escapeHTML(v.title)} (${escapeHTML(v.year)})</strong>
-                <p style="font-size:12px;color:#cbbba4;margin-top:4px;max-width:340px;">${escapeHTML(v.description)}</p>
-                <button class="btn-primary" style="margin-top:10px;" data-play-video="${escapeHTML(v.id)}">
-                  ▶ ${isYoutube ? "Reproducir YouTube" : "Reproducir Drive"} (${escapeHTML(v.duration || "Video")})
+                <p style="font-size:12px;color:#cbbba4;margin-top:4px;max-width:340px;">${escapeHTML(v.description || "Video desde Google Drive (selector de calidad incluido).")}</p>
+                <button type="button" class="btn-primary" style="margin-top:10px;" data-embed-video="${escapeHTML(v.id)}" data-embed-src="${escapeHTML(driveSrc)}">
+                  ▶ Cargar y ver desde Google Drive
                 </button>
               </div>
             `;
+          } else if (isRealYoutube) {
+            const ytSrc = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytId)}?rel=0`;
+            videoPlayerBody = `
+              ${mobileWarnHTML}
+              <div class="video-screen" id="vscreen-${escapeHTML(v.id)}">
+                <div style="font-size:28px;margin-bottom:4px;">🎬</div>
+                <strong style="font-size:14px;">${escapeHTML(v.title)} (${escapeHTML(v.year)})</strong>
+                <p style="font-size:12px;color:#cbbba4;margin-top:4px;max-width:340px;">${escapeHTML(v.description || "")}</p>
+                <button type="button" class="btn-primary" style="margin-top:10px;" data-embed-video="${escapeHTML(v.id)}" data-embed-src="${escapeHTML(ytSrc)}">
+                  ▶ Cargar y ver en YouTube
+                </button>
+              </div>
+            `;
+          } else if (v.videoUrl) {
+            videoPlayerBody = connInfo.isMobileOrConstrained
+              ? `
+                ${mobileWarnHTML}
+                <div class="video-screen" id="vscreen-${escapeHTML(v.id)}">
+                  <div style="font-size:28px;margin-bottom:4px;">💾</div>
+                  <strong style="font-size:14px;">${escapeHTML(v.title)} (${escapeHTML(v.year)})</strong>
+                  <p style="font-size:12px;color:#cbbba4;margin-top:4px;">Archivo de ${sizeMb || "?"} MB</p>
+                  <button type="button" class="btn-primary" style="margin-top:10px;" data-load-local-video="${escapeHTML(v.id)}" data-local-src="${escapeHTML(v.videoUrl)}">
+                    ▶ Cargar video (${sizeMb || "?"} MB)
+                  </button>
+                </div>
+              `
+              : `<video src="${escapeHTML(v.videoUrl)}" controls preload="none" playsinline style="width:100%;max-height:220px;background:#000;"></video>`;
+          } else {
+            videoPlayerBody = `
+              <div class="video-screen" id="vscreen-${escapeHTML(v.id)}">
+                <div style="font-size:30px;margin-bottom:6px;">🎬</div>
+                <strong style="font-size:14px;">${escapeHTML(v.title)} (${escapeHTML(v.year)})</strong>
+                <p style="font-size:12px;color:#cbbba4;margin-top:4px;max-width:340px;">${escapeHTML(v.description)}</p>
+                <span style="font-size:11px;color:#e7d7bf;margin-top:8px;">Usá "Migrar a YT / Drive" para enlazar un video real.</span>
+              </div>
+            `;
+          }
 
           const pendingVidReq = findPendingMediaApproval(member.id, "video", v.id);
           const refTag = v.refCode ? `<span class="media-ref-code" style="color:#f0dec6;border-color:#6e5b4b;">${escapeHTML(v.refCode)}</span>` : "";
           const migrateBtn =
-            canCurrentUserEdit() && (!isYoutube || Boolean(v.videoUrl))
-              ? `<button type="button" class="btn-secondary text-[11px] py-0.5 px-2" data-migrate-yt="${escapeHTML(v.id)}" title="Subir/vincular a YouTube Oculto y liberar espacio del Drive">🎬 Migrar a YT</button>`
+            canCurrentUserEdit() && ((!isYoutube && !isDriveVideo) || Boolean(v.videoUrl))
+              ? `<button type="button" class="btn-secondary text-[11px] py-0.5 px-2" data-migrate-yt="${escapeHTML(v.id)}" title="Enlazar a YouTube Oculto o Google Drive y liberar espacio">🔗 Enlazar YT / Drive</button>`
               : "";
 
           return `
@@ -2711,18 +2811,6 @@ function renderMemberVideos(member) {
                   ${refTag}
                 </div>
                 <div class="flex items-center gap-2 flex-wrap">
-                  ${
-                    isYoutube
-                      ? `<label>
-                           Calidad:
-                           <select style="background:#171310;color:#fff;border:1px solid #55483d;border-radius:5px;padding:2px 6px;font-size:11px;">
-                             <option value="240p">240p (Señal Débil)</option>
-                             <option value="480p" selected>480p (Media)</option>
-                             <option value="720p">720p HD</option>
-                           </select>
-                         </label>`
-                      : `<span style="font-size:11px;color:#cbbba4;">📁 Directo de Drive</span>`
-                  }
                   ${migrateBtn}
                   ${
                     canCurrentUserEdit()
@@ -2742,10 +2830,25 @@ function renderMemberVideos(member) {
     openUploadModal(member.id, "video");
   });
 
-  container.querySelectorAll("[data-play-video]").forEach((btn) => {
+  container.querySelectorAll("[data-embed-video]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      btn.textContent = "⏳ Reproduciendo video...";
-      showToast("🎬 Reproducción iniciada");
+      const vidId = btn.dataset.embedVideo;
+      const src = btn.dataset.embedSrc;
+      const screen = document.getElementById(`vscreen-${vidId}`);
+      if (screen && src) {
+        screen.outerHTML = `<iframe class="video-embed-frame" src="${escapeHTML(src)}" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen loading="lazy"></iframe>`;
+      }
+    });
+  });
+
+  container.querySelectorAll("[data-load-local-video]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const vidId = btn.dataset.loadLocalVideo;
+      const src = btn.dataset.localSrc;
+      const screen = document.getElementById(`vscreen-${vidId}`);
+      if (screen && src) {
+        screen.outerHTML = `<video src="${escapeHTML(src)}" controls autoplay playsinline style="width:100%;max-height:220px;background:#000;"></video>`;
+      }
     });
   });
 
@@ -2755,7 +2858,7 @@ function renderMemberVideos(member) {
       const vid = videos.find((v) => v.id === videoId);
       if (!vid) return;
       const ytInput = window.prompt(
-        `🎬 Migrar "${vid.title}" a YouTube (Oculto) para liberar el Drive del propietario.\n\nPegá opcionalmente el enlace o ID de YouTube Oculto (dejalo vacío para usar el ID oculto automático):`,
+        `🔗 Enlazar "${vid.title}" a YouTube (Oculto) o Google Drive para liberar espacio en el servidor.\n\nPegá el enlace de YouTube o de Google Drive (archivo compartido):`,
         ""
       );
       if (ytInput === null) return;
@@ -3063,10 +3166,48 @@ function setupMultiTreeUI() {
 
   const newTreeModal = document.getElementById("modal-new-tree");
   const newTreeForm = document.getElementById("form-new-tree");
-  document.getElementById("btn-open-new-tree-modal")?.addEventListener("click", () => {
+  const guardBanner = document.getElementById("new-tree-guard-banner");
+  const approvalNote = document.getElementById("new-tree-approval-note");
+  const submitTreeBtn = document.getElementById("btn-submit-new-tree");
+
+  document.getElementById("btn-open-new-tree-modal")?.addEventListener("click", async () => {
     closeSidebarMenu();
+    await fetchTreesList();
     clearFormValidation(newTreeForm);
     newTreeForm?.reset();
+
+    const meta = state.treeAccessMeta || {};
+    const repoUrl = meta.githubRepoUrl || "https://github.com/vaniawer/veta-arbol-familiar";
+    const rejected = Array.isArray(meta.rejectedTreeRequests) ? meta.rejectedTreeRequests : [];
+
+    if (!meta.isGoogleAccount) {
+      if (guardBanner) {
+        guardBanner.classList.remove("hidden");
+        guardBanner.innerHTML = `
+          <div>🔒 <strong>Cuenta de Google requerida:</strong> los invitados con Código/PIN no pueden crear nuevos árboles en este servidor.</div>
+          <div>Si querés crear tu propio árbol familiar gratis e independiente, podés instalar el proyecto desde GitHub:</div>
+          <div><a href="${escapeHTML(repoUrl)}" target="_blank" rel="noopener noreferrer" class="underline font-bold text-terracotta">🐙 Abrir repositorio en GitHub ↗</a></div>
+        `;
+      }
+      newTreeForm?.classList.add("hidden");
+      approvalNote?.classList.add("hidden");
+    } else {
+      newTreeForm?.classList.remove("hidden");
+      if (rejected.length > 0 && guardBanner) {
+        guardBanner.classList.remove("hidden");
+        guardBanner.innerHTML = `
+          <div>⚠️ Tu solicitud anterior para <strong>${escapeHTML(rejected[0].treeName || "nuevo árbol")}</strong> fue rechazada por el administrador del servidor.</div>
+          <div>Podés desplegar tu propia instancia siguiendo los pasos del repositorio oficial: <a href="${escapeHTML(repoUrl)}" target="_blank" rel="noopener noreferrer" class="underline font-bold text-terracotta">🐙 Ir a GitHub ↗</a></div>
+        `;
+      } else {
+        guardBanner?.classList.add("hidden");
+      }
+      approvalNote?.classList.toggle("hidden", Boolean(meta.canCreateDirectly));
+      if (submitTreeBtn) {
+        submitTreeBtn.textContent = meta.canCreateDirectly ? "🌳 Crear Árbol" : "📩 Solicitar Nuevo Árbol";
+      }
+    }
+
     newTreeModal?.classList.remove("hidden");
   });
   document.getElementById("btn-close-new-tree")?.addEventListener("click", () => newTreeModal?.classList.add("hidden"));
@@ -3090,8 +3231,16 @@ function setupMultiTreeUI() {
       founderBirthYear: birthInput.value.trim(),
       founderRole: document.getElementById("new-tree-founder-role").value.trim() || "Fundador/a"
     });
-    if (!json.ok || !json.tree) return;
+    if (!json.ok) return;
 
+    if (json.status === "pending_approval") {
+      newTreeModal?.classList.add("hidden");
+      await fetchTreesList();
+      showToast("📩 Solicitud enviada al Propietario del servidor para su aprobación.");
+      return;
+    }
+
+    if (!json.tree) return;
     newTreeModal?.classList.add("hidden");
     await switchToTree(json.tree.id, "", true);
     showToast(`🌳 Árbol '${json.tree.name}' creado correctamente`);
@@ -4283,25 +4432,32 @@ function renderApprovalsModalContent() {
       const isCloudOcr = req.type === "cloud_ocr";
       const isDeleteMedia = req.type === "delete_media";
       const isDriveVideo = req.type === "approve_drive_video";
-      const badgeHTML = isCloudOcr
+      const isCreateTree = req.type === "create_tree";
+      const badgeHTML = isCreateTree
+        ? `<span class="role-badge" style="background:#e7f3ec;color:#23573b;">🌳 Nuevo Árbol Familiar</span>`
+        : isCloudOcr
         ? `<span class="role-badge" style="background:#e8f1fb;color:#1d4e89;">☁️ OCR IA Manuscrito (Nube)</span>`
         : isDriveVideo
-        ? `<span class="role-badge" style="background:#fef3c7;color:#92400e;">🎬 Video Solo Drive (Aprobación)</span>`
+        ? `<span class="role-badge" style="background:#fef3c7;color:#92400e;">🎬 Video Solo Servidor (Aprobación)</span>`
         : isDeleteMedia
         ? `<span class="role-badge" style="background:#fff3e0;color:#9a3412;">🗑️ Baja de Archivo (Papelera)</span>`
         : `<span class="role-badge" style="background:#fdeceb;color:#8f2620;">🗑️ Baja de Pariente</span>`;
-      const summaryHTML = isCloudOcr
+      const summaryHTML = isCreateTree
+        ? `<strong>${escapeHTML(req.requestedBy)}</strong> solicita crear el árbol <strong>${escapeHTML(req.treeName || "Nuevo Árbol")}</strong> (fundador/a: <em>${escapeHTML(req.founderName || "")}</em>).`
+        : isCloudOcr
         ? `<strong>${escapeHTML(req.requestedBy)}</strong> solicita procesar con <strong>Google Gemini</strong> la carta <strong>${escapeHTML(req.targetLetterTitle || "Carta")}</strong> de <strong>${escapeHTML(req.targetMemberName)}</strong>.`
         : isDriveVideo
-        ? `<strong>${escapeHTML(req.requestedBy)}</strong> subió el video <strong>${escapeHTML(req.mediaTitle || "Video")}</strong> solo al Drive de <strong>${escapeHTML(req.targetMemberName)}</strong>. Si se rechaza irá a la Papelera.`
+        ? `<strong>${escapeHTML(req.requestedBy)}</strong> subió el video <strong>${escapeHTML(req.mediaTitle || "Video")}</strong> al servidor para <strong>${escapeHTML(req.targetMemberName)}</strong>. Si se rechaza irá a la Papelera.`
         : isDeleteMedia
         ? `<strong>${escapeHTML(req.requestedBy)}</strong> solicita enviar a la Papelera (${escapeHTML(req.mediaTypeLabel || "archivo")}) <strong>${escapeHTML(req.mediaTitle || "Contenido")}</strong> de <strong>${escapeHTML(req.targetMemberName)}</strong>.`
         : `<strong>${escapeHTML(req.requestedBy)}</strong> solicita eliminar a <strong>${escapeHTML(req.targetMemberName)}</strong> (${escapeHTML(req.targetMemberRole)}).`;
       const reqType = req.type || "delete_member";
-      const approveBtnHTML = isCloudOcr
+      const approveBtnHTML = isCreateTree
+        ? `<button class="btn-primary" data-approve-req="${escapeHTML(req.id)}" data-req-type="create_tree">✅ Aprobar y Crear Árbol</button>`
+        : isCloudOcr
         ? `<button class="btn-primary" data-approve-req="${escapeHTML(req.id)}" data-req-type="cloud_ocr">✅ Autorizar y Procesar</button>`
         : isDriveVideo
-        ? `<button class="btn-primary" data-approve-req="${escapeHTML(req.id)}" data-req-type="approve_drive_video">✅ Aprobar en Drive</button>`
+        ? `<button class="btn-primary" data-approve-req="${escapeHTML(req.id)}" data-req-type="approve_drive_video">✅ Aprobar Video</button>`
         : `<button class="btn-primary" style="background:#8f2620;border-color:#8f2620;" data-approve-req="${escapeHTML(req.id)}" data-req-type="${escapeHTML(reqType)}">✅ Aprobar Baja</button>`;
       const rejectLabel = isDriveVideo ? "❌ Rechazar (Papelera)" : "❌ Rechazar";
 
@@ -4370,6 +4526,15 @@ async function resolveApprovalRequest(requestId, decision, reqType = "delete_mem
   }
   renderAll();
   renderApprovalsModalContent();
+  if (reqType === "create_tree") {
+    await fetchTreesList();
+    showToast(
+      decision === "approve"
+        ? `🌳 Árbol '${json.createdTree?.name || ""}' aprobado y creado`
+        : "❌ Solicitud de nuevo árbol rechazada"
+    );
+    return;
+  }
   if (reqType === "cloud_ocr") {
     showToast(
       decision === "approve"
@@ -4934,22 +5099,168 @@ function setupUploadModal() {
     showToast("🖼️ Texto omitido: se subirá solo el archivo");
   });
 
+function renderUploadQueueWidget() {
+  const widget = document.getElementById("upload-queue-widget");
+  if (!widget) return;
+  if (!state.uploadQueue || state.uploadQueue.length === 0) {
+    widget.classList.add("hidden");
+    widget.innerHTML = "";
+    return;
+  }
+  widget.classList.remove("hidden");
+  widget.innerHTML =
+    `<div class="text-xs font-bold text-stone-800 flex items-center justify-between">
+       <span>📤 Cola de subida (${state.uploadQueue.length})</span>
+     </div>` +
+    state.uploadQueue
+      .map((item) => {
+        const icon = item.status === "done" ? "✅" : item.status === "error" ? "❌" : item.status === "uploading" ? "⏳" : "🕒";
+        return `
+          <div class="upload-queue-item">
+            <div class="flex items-center justify-between gap-2">
+              <span class="truncate font-semibold">${icon} ${escapeHTML(item.label)}</span>
+              <span class="text-[11px] text-stone-600 shrink-0">${item.progress}%</span>
+            </div>
+            <div class="upload-queue-track">
+              <div class="upload-queue-fill" style="width:${Math.max(0, Math.min(100, item.progress))}%"></div>
+            </div>
+            ${item.error ? `<div class="text-[11px] text-red-700">${escapeHTML(item.error)}</div>` : ""}
+          </div>
+        `;
+      })
+      .join("");
+}
+
+function sendUploadViaXhr(url, bodyOrFile, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url, true);
+    xhr.withCredentials = true;
+    if (typeof bodyOrFile === "string") {
+      xhr.setRequestHeader("Content-Type", "application/json");
+    } else if (bodyOrFile && bodyOrFile.type) {
+      xhr.setRequestHeader("Content-Type", bodyOrFile.type);
+    }
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && typeof onProgress === "function") {
+        onProgress(Math.round((ev.loaded / ev.total) * 100));
+      }
+    };
+    xhr.onload = () => {
+      try {
+        const parsed = JSON.parse(xhr.responseText || "{}");
+        if (xhr.status >= 200 && xhr.status < 300 && parsed.ok) {
+          resolve(parsed);
+        } else {
+          reject(new Error(parsed.error || `Error ${xhr.status}`));
+        }
+      } catch (_) {
+        reject(new Error(`Respuesta inválida (${xhr.status})`));
+      }
+    };
+    xhr.onerror = () => reject(new Error("Error de red al subir el archivo."));
+    xhr.onabort = () => reject(new Error("Subida cancelada."));
+    xhr.send(bodyOrFile);
+  });
+}
+
+async function processUploadQueue() {
+  if (state.uploadQueueRunning) return;
+  state.uploadQueueRunning = true;
+  try {
+    while (true) {
+      const nextItem = state.uploadQueue.find((it) => it.status === "queued");
+      if (!nextItem) break;
+      nextItem.status = "uploading";
+      nextItem.progress = 5;
+      renderUploadQueueWidget();
+      try {
+        let json;
+        if (nextItem.rawFile) {
+          const qs = new URLSearchParams({
+            treeId: state.currentTreeId || "default",
+            memberId: nextItem.memberId,
+            mediaType: nextItem.mediaType,
+            title: nextItem.title,
+            date: nextItem.date,
+            description: nextItem.description,
+            fileName: nextItem.rawFile.name || "",
+            mimeType: nextItem.rawFile.type || "",
+            youtubeUpload: nextItem.youtubeUpload ? "1" : "0",
+            audioTarget: nextItem.audioTarget || "bio",
+            paperType: nextItem.paperType || "aged-cream"
+          });
+          json = await sendUploadViaXhr(`/api/family/upload-file?${qs.toString()}`, nextItem.rawFile, (pct) => {
+            nextItem.progress = pct;
+            renderUploadQueueWidget();
+          });
+        } else {
+          json = await sendUploadViaXhr(
+            "/api/family/upload",
+            JSON.stringify({ treeId: state.currentTreeId || "default", ...nextItem.jsonPayload }),
+            (pct) => {
+              nextItem.progress = pct;
+              renderUploadQueueWidget();
+            }
+          );
+        }
+        nextItem.status = "done";
+        nextItem.progress = 100;
+        if (json.member) {
+          const idx = state.members.findIndex((m) => m.id === nextItem.memberId);
+          if (idx !== -1) state.members[idx] = json.member;
+        }
+        if (Array.isArray(json.pendingApprovals)) state.pendingApprovals = json.pendingApprovals;
+        if (json.historyLog) state.historyLog = json.historyLog;
+        renderAll();
+        if (state.selectedMemberId === nextItem.memberId) {
+          openMemberDrawer(nextItem.memberId);
+        }
+        showToast(
+          json.status === "pending_approval"
+            ? `⏳ '${nextItem.title}' subido: esperando aprobación del Propietario`
+            : `✅ '${nextItem.title}' guardado correctamente`
+        );
+      } catch (err) {
+        nextItem.status = "error";
+        nextItem.error = err.message || "No se pudo subir";
+        showToast(`⚠️ Error subiendo '${nextItem.title}': ${nextItem.error}`);
+      }
+      renderUploadQueueWidget();
+    }
+  } finally {
+    state.uploadQueueRunning = false;
+    setTimeout(() => {
+      state.uploadQueue = state.uploadQueue.filter((it) => it.status === "queued" || it.status === "uploading");
+      renderUploadQueueWidget();
+    }, 3500);
+  }
+}
+
   fileInput?.addEventListener("change", () => {
     const file = fileInput.files && fileInput.files[0];
     if (!file) {
+      state.pendingUploadFile = null;
       state.pendingUploadDataUrl = null;
       state.pendingUploadFileName = "";
       return;
     }
-    const maxFileBytes = 18 * 1024 * 1024;
+    const maxFileBytes = typeSelect.value === "video" ? 100 * 1024 * 1024 : 25 * 1024 * 1024;
     if (file.size > maxFileBytes) {
       fileInput.value = "";
+      state.pendingUploadFile = null;
       state.pendingUploadDataUrl = null;
       state.pendingUploadFileName = "";
-      showToast("⚠️ El archivo supera el límite de 18 MB permitido.");
+      const maxMb = maxFileBytes / (1024 * 1024);
+      showToast(`⚠️ El archivo supera el límite de ${maxMb} MB permitido.`);
       return;
     }
+    state.pendingUploadFile = file;
     state.pendingUploadFileName = file.name || "";
+    if (typeSelect.value === "video") {
+      state.pendingUploadDataUrl = null;
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (ev) => {
       state.pendingUploadDataUrl = ev.target.result;
@@ -4986,12 +5297,21 @@ function setupUploadModal() {
     }
 
     const mediaType = typeSelect.value;
+    const extVideoInput = document.getElementById("upload-external-video-url");
+    const externalVideoUrl = mediaType === "video" ? (extVideoInput?.value || "").trim() : "";
     const customChecks = [];
-    if (mediaType === "audio" && !state.pendingUploadDataUrl) {
+    if (mediaType === "audio" && !state.pendingUploadDataUrl && !state.pendingUploadFile) {
       customChecks.push({
         el: document.getElementById("file-drop-zone"),
         ok: false,
         msg: "Grabá un audio o elegí un archivo (.mp3, .wav, .m4a) antes de guardar."
+      });
+    }
+    if (mediaType === "video" && !state.pendingUploadFile && !externalVideoUrl) {
+      customChecks.push({
+        el: extVideoInput || document.getElementById("file-drop-zone"),
+        ok: false,
+        msg: "Elegí un archivo de video o pegá un enlace de YouTube / Google Drive."
       });
     }
     if (!validateFormVisibly(form, customChecks)) return;
@@ -5005,67 +5325,66 @@ function setupUploadModal() {
     const youtubeUpload = ytToggle.checked;
     const audioTarget = document.getElementById("upload-audio-target")?.value || "bio";
 
-    const json = await apiPost("/api/family/upload", {
+    const useStreaming =
+      Boolean(state.pendingUploadFile) &&
+      !externalVideoUrl &&
+      (mediaType === "video" ||
+        (mediaType !== "letter" && !state.pendingUploadDataUrl) ||
+        (mediaType === "photo" && !state.pendingEnhancedScanUrl));
+
+    const queueItem = {
+      id: `up-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+      label: title || state.pendingUploadFileName || "Archivo",
       memberId,
       mediaType,
       title,
       date,
       description,
-      paperType,
-      externalDocUrl: mediaType === "letter" ? externalDocUrl : "",
-      fileName: state.pendingUploadFileName,
       youtubeUpload,
       audioTarget,
-      ocrEnabled: Boolean(ocrToggle?.checked),
-      ocrStatus: mediaType === "letter" ? state.ocrStatus : undefined,
-      ocrRawText: state.ocrRawText,
-      enhancedDataUrl: state.pendingEnhancedScanUrl,
-      dataUrl: state.pendingUploadDataUrl,
-      audioDataUrl: state.pendingUploadAudioDataUrl
-    });
-    if (!json.ok) return;
-
-    if (json.member) {
-      const idx = state.members.findIndex((m) => m.id === memberId);
-      if (idx !== -1) state.members[idx] = json.member;
-    }
-    if (Array.isArray(json.pendingApprovals)) state.pendingApprovals = json.pendingApprovals;
-    if (json.historyLog) state.historyLog = json.historyLog;
+      paperType,
+      status: "queued",
+      progress: 0,
+      error: "",
+      rawFile: useStreaming ? state.pendingUploadFile : null,
+      jsonPayload: useStreaming
+        ? null
+        : {
+            memberId,
+            mediaType,
+            title,
+            date,
+            description,
+            paperType,
+            externalDocUrl: mediaType === "letter" ? externalDocUrl : "",
+            externalVideoUrl,
+            fileName: state.pendingUploadFileName,
+            youtubeUpload,
+            audioTarget,
+            ocrEnabled: Boolean(ocrToggle?.checked),
+            ocrStatus: mediaType === "letter" ? state.ocrStatus : undefined,
+            ocrRawText: state.ocrRawText,
+            enhancedDataUrl: state.pendingEnhancedScanUrl,
+            dataUrl: state.pendingUploadDataUrl,
+            audioDataUrl: state.pendingUploadAudioDataUrl
+          }
+    };
 
     stopAudioRecordingIfActive();
+    state.pendingUploadFile = null;
     state.pendingUploadDataUrl = null;
     state.pendingUploadFileName = "";
     state.pendingUploadAudioDataUrl = null;
     state.pendingEnhancedScanUrl = null;
     state.ocrRawText = "";
+    if (extVideoInput) extVideoInput.value = "";
     modal.classList.add("hidden");
     form.reset();
-    renderAll();
-    openMemberDrawer(memberId);
 
-    let targetTab = "photos";
-    if (mediaType === "letter") targetTab = "letters";
-    else if (mediaType === "video") targetTab = "videos";
-    else if (mediaType === "audio") {
-      targetTab = audioTarget.startsWith("letter:") ? "letters" : "bio";
-    }
-    document.querySelector(`.drawer-tab[data-tab="${targetTab}"]`)?.click();
-
-    if (mediaType === "video") {
-      if (json.status === "pending_approval") {
-        showToast("⏳ Video subido a Drive: quedó pendiente de aprobación del Propietario");
-      } else {
-        showToast(
-          youtubeUpload
-            ? "🎬 Video subido a Drive y precargado en YouTube (Oculto)"
-            : "☁️ Video guardado en el Google Drive del propietario"
-        );
-      }
-    } else if (mediaType === "audio") {
-      showToast("🎙️ Audio guardado en Google Drive correctamente");
-    } else {
-      showToast("☁️ Material subido al Google Drive del propietario");
-    }
+    state.uploadQueue.push(queueItem);
+    renderUploadQueueWidget();
+    showToast(`📤 '${title}' agregado a la cola de subida...`);
+    processUploadQueue();
   });
 }
 
@@ -5086,11 +5405,14 @@ function openUploadModal(defaultMemberId, defaultType = "photo", presetAudioTarg
   document.getElementById("upload-type-select").value = defaultType;
   updateAudioTargetOptions(select.value || defaultMemberId, presetAudioTarget);
 
+  state.pendingUploadFile = null;
   state.pendingUploadDataUrl = null;
   state.pendingUploadFileName = "";
   state.pendingUploadAudioDataUrl = null;
   state.pendingEnhancedScanUrl = null;
   state.ocrRawText = "";
+  const extVidEl = document.getElementById("upload-external-video-url");
+  if (extVidEl) extVidEl.value = "";
   setOcrStatusBadge("manual");
 
   document.getElementById("upload-file-input").value = "";
@@ -5683,7 +6005,130 @@ function setupAvatarCropper() {
 /* ==========================================================================
    MODAL 3: AGREGAR O EDITAR FAMILIAR (CON SUBNIVELES HACIA AMBOS LADOS)
    ========================================================================== */
+function loadLeafletAssets() {
+  if (window.L) return Promise.resolve(true);
+  if (state.leafletPromise) return state.leafletPromise;
+  state.leafletPromise = new Promise((resolve, reject) => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+    document.head.appendChild(link);
+    const script = document.createElement("script");
+    script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => {
+      state.leafletPromise = null;
+      reject(new Error("Sin conexión para cargar el mapa."));
+    };
+    document.head.appendChild(script);
+  });
+  return state.leafletPromise;
+}
+
+function initPlacePickerEvents() {
+  const placeInput = document.getElementById("member-place-input");
+  const btnSearch = document.getElementById("btn-place-search");
+  const btnMap = document.getElementById("btn-place-map-toggle");
+  const resultsEl = document.getElementById("place-search-results");
+  const mapWrap = document.getElementById("place-map-wrap");
+
+  const setMapMarker = (lat, lon) => {
+    if (!state.placeMap || !window.L) return;
+    if (!state.placeMarker) {
+      state.placeMarker = window.L.marker([lat, lon]).addTo(state.placeMap);
+    } else {
+      state.placeMarker.setLatLng([lat, lon]);
+    }
+    state.placeMap.setView([lat, lon], 10);
+  };
+
+  const runPlaceSearch = async () => {
+    const q = (placeInput?.value || "").trim();
+    if (q.length < 2) {
+      showToast("📍 Escribí al menos 2 letras de la localidad para buscar.");
+      return;
+    }
+    if (resultsEl) {
+      resultsEl.classList.remove("hidden");
+      resultsEl.innerHTML = `<div class="place-result-item">⏳ Buscando localidades...</div>`;
+    }
+    try {
+      const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`, { credentials: "same-origin" });
+      const json = await res.json();
+      const items = json.ok && Array.isArray(json.results) ? json.results : [];
+      if (!resultsEl) return;
+      if (items.length === 0) {
+        resultsEl.innerHTML = `<div class="place-result-item">Sin coincidencias. Podés escribirlo manualmente o usar el mapa.</div>`;
+        return;
+      }
+      resultsEl.innerHTML = items
+        .map(
+          (it) =>
+            `<button type="button" class="place-result-item" data-place-label="${escapeHTML(it.label)}" data-place-lat="${it.lat}" data-place-lon="${it.lon}">📍 ${escapeHTML(it.label)}</button>`
+        )
+        .join("");
+      resultsEl.querySelectorAll("[data-place-label]").forEach((b) => {
+        b.addEventListener("click", () => {
+          if (placeInput) placeInput.value = b.dataset.placeLabel;
+          resultsEl.classList.add("hidden");
+          setMapMarker(parseFloat(b.dataset.placeLat), parseFloat(b.dataset.placeLon));
+        });
+      });
+    } catch (_) {
+      if (resultsEl) resultsEl.innerHTML = `<div class="place-result-item">⚠️ Sin conexión con el buscador de localidades.</div>`;
+    }
+  };
+
+  btnSearch?.addEventListener("click", runPlaceSearch);
+  let placeTimer = null;
+  placeInput?.addEventListener("input", () => {
+    clearTimeout(placeTimer);
+    if ((placeInput.value || "").trim().length < 3) {
+      resultsEl?.classList.add("hidden");
+      return;
+    }
+    placeTimer = setTimeout(runPlaceSearch, 500);
+  });
+
+  btnMap?.addEventListener("click", async () => {
+    if (!mapWrap) return;
+    const opening = mapWrap.classList.contains("hidden");
+    mapWrap.classList.toggle("hidden", !opening);
+    if (!opening) return;
+    try {
+      await loadLeafletAssets();
+      if (!state.placeMap && window.L) {
+        state.placeMap = window.L.map("place-map-canvas").setView([-34.6037, -58.3816], 4);
+        window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          maxZoom: 18,
+          attribution: "&copy; OpenStreetMap"
+        }).addTo(state.placeMap);
+        state.placeMap.on("click", async (ev) => {
+          const { lat, lng } = ev.latlng;
+          setMapMarker(lat, lng);
+          try {
+            const res = await fetch(`/api/geocode?lat=${lat.toFixed(6)}&lon=${lng.toFixed(6)}`, {
+              credentials: "same-origin"
+            });
+            const json = await res.json();
+            if (json.ok && json.result?.label && placeInput) {
+              placeInput.value = json.result.label;
+              resultsEl?.classList.add("hidden");
+              showToast(`📍 ${json.result.label}`);
+            }
+          } catch (_) {}
+        });
+      }
+      setTimeout(() => state.placeMap?.invalidateSize(), 80);
+    } catch (_) {
+      showToast("⚠️ No se pudo cargar el mapa interactivo (sin conexión).");
+    }
+  });
+}
+
 function setupMemberModal() {
+  initPlacePickerEvents();
   const modal = document.getElementById("modal-member");
   const form = document.getElementById("form-member");
 
@@ -5750,7 +6195,7 @@ function setupMemberModal() {
       presetSpouseOrder: nextOrder,
       presetSpouseStatus: "current",
       presetGen: Number(partner.generation ?? 2),
-      presetBranch: partner.branch || "paterna",
+      presetBranch: "ninguna",
       presetRole: `Pareja de ${partner.name.split(" ")[0]}${ordSuffix}`
     });
   });
@@ -6170,6 +6615,8 @@ function openMemberModal(opts = {}) {
   const avatarFile = document.getElementById("member-avatar-file");
   if (avatarFile) avatarFile.value = "";
   document.getElementById("avatar-crop-controls")?.classList.add("hidden");
+  document.getElementById("place-search-results")?.classList.add("hidden");
+  document.getElementById("place-map-wrap")?.classList.add("hidden");
   resetDateFieldMode("btn-toggle-birth-mode", "member-birth-input", "member-birth-date");
   resetDateFieldMode("btn-toggle-death-mode", "member-death-input", "member-death-date");
 
@@ -6180,7 +6627,7 @@ function openMemberModal(opts = {}) {
     document.getElementById("member-nickname-input").value = member.nickname || "";
     document.getElementById("member-role-input").value = member.role || "";
     populateGenerationSelectOptions(member.generation ?? 3);
-    document.getElementById("member-branch-select").value = member.branch || "paterna";
+    document.getElementById("member-branch-select").value = member.branch || "ninguna";
     document.getElementById("member-color-select").value = member.avatarColor || "#8C5A3C";
     document.getElementById("member-birth-input").value = member.birthYear || "";
     document.getElementById("member-death-input").value = member.deathYear || "Presente";

@@ -1,0 +1,10 @@
+[Unit]
+Description=Ejecutar respaldo diario de Arbol Familiar en Google Drive
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -357,3 +357,75 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
   - **Cobertura de tests:** suite ampliada a 15 pruebas en `test_server.py` cubriendo limpieza de `siblingIds`/`userLayouts`, roles derivados de viudez/fallecimiento y todas las regresiones anteriores.
 - **Archivos involucrados:**
   - `server.py`, `test_server.py`, `public/index.html`, `public/styles.css`, `public/app.js`, `public/sw.js`
+
+---
+
+## 34. Respaldo automático en la nube (Google Drive) con `rclone`
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Automatizar copias de seguridad incrementales de la base de datos familiar (`data/*.json`) con snapshots diarios retenidos por 30 días y sincronización de archivos multimedia (`public/uploads/`) hacia Google Drive mediante `rclone` y un timer de `systemd`.
+- **Archivos involucrados:**
+  - `deploy/backup-gdrive.sh.example`, `deploy/arbol-familiar-backup.service.example`, `deploy/arbol-familiar-backup.timer.example`, `README.md`
+
+---
+
+## 35. Videos desde Google Drive o YouTube Oculto con calidad adaptativa y aviso de red móvil
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Permitir enlazar videos directamente desde Google Drive (con selector de calidad nativo de Google) o YouTube Oculto sin consumir ancho de banda ni espacio del servidor, y proteger conexiones móviles mostrando el peso en MB, advertencia automática en red celular / ahorro de datos y carga bajo clic (`preload="none"`).
+- **Archivos involucrados:**
+  - `server.py` (`parse_external_video_url()`, `_post_upload()`, `_post_migrate_video_youtube()`), `public/index.html`, `public/app.js` (`getMobileConnectionInfo()`, `renderMemberVideos()`), `public/styles.css`
+
+---
+
+## 36. Selector de lugar de origen con buscador de localidades y mapa interactivo
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Incorporar un buscador de localidades y selector interactivo en mapa (OpenStreetMap + Nominatim + Leaflet, sin requerir API key) al editar/crear familiares, y enlace directo al mapa desde la ficha de biografía.
+- **Archivos involucrados:**
+  - `server.py` (`nominatim_geocode_query()`, `GET /api/geocode`), `public/index.html`, `public/app.js` (`initPlacePickerEvents()`, `openMemberDrawer()`), `public/styles.css`
+
+---
+
+## 37. Cola de carga en segundo plano con indicador de progreso
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Evitar bloquear la ventana modal durante la subida de archivos: al confirmar el formulario, el ítem se encola, se cierra el modal y un widget flotante muestra la cola activa y el porcentaje real de subida (`XMLHttpRequest.upload.onprogress`).
+- **Archivos involucrados:**
+  - `public/index.html` (`#upload-queue-widget`), `public/app.js` (`processUploadQueue()`, `renderUploadQueueWidget()`, `sendUploadViaXhr()`), `public/styles.css`
+
+---
+
+## 38. Ampliar límite de carga de videos a 100 MB mediante streaming binario
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Subir el límite máximo de videos de 18 MB a **100 MB** usando streaming binario directo (`POST /api/family/upload-file`) en lugar de codificación Base64 en JSON.
+- **Archivos involucrados:**
+  - `server.py` (`MAX_VIDEO_UPLOAD_BYTES`, `_handle_post_upload_file()`), `public/app.js`, `public/index.html`
+
+---
+
+## 39. Rama familiar opcional (parejas y familiares políticos)
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Permitir guardar integrantes sin rama asignada (`"ninguna"`), preseleccionándola automáticamente al agregar parejas.
+- **Archivos involucrados:**
+  - `public/index.html` (`#member-branch-select`), `public/app.js`, `server.py` (`_post_member()`)
+
+---
+
+## 40. Estabilidad HTTP detrás de túnel/proxy (fix 502 Bad Gateway y `ConnectionResetError`)
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Corregir errores `502 Bad Gateway` tras inactividad y `ConnectionResetError` en descargas/rangos mediante `HTTP/1.1` con `Connection: close`, manejo silencioso de desconexiones de socket, soporte `do_HEAD` y `daemon_threads = True`.
+- **Archivos involucrados:**
+  - `server.py` (`FamilyTreeHandler`), `deploy/arbol-familiar.service.example`
+
+---
+
+## 41. Creación de árboles restringida a cuentas de Google con aprobación del propietario
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Impedir que invitados con Código/PIN creen árboles familiares, exigir aprobación del propietario del servidor para solicitudes de usuarios Google, y ofrecer el enlace al repositorio en GitHub si no tiene cuenta Google o si la solicitud es rechazada.
+- **Archivos involucrados:**
+  - `server.py` (`_is_server_owner()`, `_post_create_tree()`, `_handle_post_resolve_approval()`, `GET /api/trees`), `public/index.html`, `public/app.js`, `test_server.py`
+
+---
+
+## 42. Enlace al repositorio de GitHub en el panel lateral
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Agregar acceso directo al repositorio oficial en GitHub al final del menú lateral principal (`#sidebar-menu`).
+- **Archivos involucrados:**
+  - `public/index.html`, `public/sw.js` (`v19`)

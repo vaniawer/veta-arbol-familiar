@@ -2534,3 +2534,109 @@ body[data-canvas-theme="custom"] .gen-tag {
 @media (min-width: 768px) {
   .md\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ==========================================================================
+   COLA DE CARGA EN SEGUNDO PLANO, MAPA DE LOCALIDAD Y AVISO RED MÓVIL
+   ========================================================================== */
+.upload-queue-widget {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + var(--sab));
+  z-index: 95;
+  width: min(340px, calc(100vw - 32px));
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-floating);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.upload-queue-item {
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.upload-queue-track {
+  width: 100%;
+  height: 7px;
+  background: #e9dfd0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.upload-queue-fill {
+  height: 100%;
+  background: var(--accent-warm);
+  transition: width 0.15s ease;
+}
+
+.place-results-list {
+  margin-top: 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: #fff;
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.place-result-item {
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  font-size: 12px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid #f0e8db;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.place-result-item:last-child {
+  border-bottom: none;
+}
+
+.place-result-item:hover {
+  background: #fbf3e8;
+}
+
+.place-map-wrap {
+  margin-top: 8px;
+  padding: 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: #faf6ee;
+}
+
+.place-map-canvas {
+  width: 100%;
+  height: 220px;
+  border-radius: 6px;
+  background: #e8e1d4;
+  z-index: 1;
+}
+
+.mobile-data-warning {
+  margin: 6px 10px 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #fff4e0;
+  border: 1px solid #f0c97d;
+  color: #7c4900;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.video-embed-frame {
+  width: 100%;
+  height: 220px;
+  border: none;
+  background: #000;
+  display: block;
+}

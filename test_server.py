@@ -904,16 +904,17 @@ class FamilyTreeServerTests(unittest.TestCase):
                     self.assertIsNone(abuelo_after.get("bioAudioUrl"))
 
                     # === PUNTO 20 + Hallazgo #2: Crear segundo árbol y verificar lectura cruzada solo si destino vinculó ===
-                    # Un simple Lector NO puede crear árboles (403)
+                    # Un invitado con PIN NO puede crear árboles (403 + enlace a GitHub)
                     with self.assertRaises(urllib.error.HTTPError) as ctx_no_tree:
                         post_json(
                             "/api/trees",
                             {"name": "Árbol Spam"},
-                            cookie_email="lucia.alvarez@gmail.com",
+                            cookie_email="codigo:pin-lector",
                         )
                     self.assertEqual(ctx_no_tree.exception.code, 403)
                     ctx_no_tree.exception.close()
 
+                    # Usuario Google en ADMIN_EMAILS puede crear árbol directamente
                     new_tree = post_json(
                         "/api/trees",
                         {
@@ -1834,12 +1835,17 @@ class FamilyTreeServerTests(unittest.TestCase):
                     self.assertTrue(any((tmp_uploads / "_papelera").rglob("*.wav")))
 
                     # #4: Usuario exclusivo de otro árbol NO puede leer archivo huérfano en /uploads/, y Lector NO ve video pendiente
-                    t_other = post_json(
+                    req_other_t = post_json(
                         "/api/trees",
                         {"name": "Otro Árbol", "founderName": "Carolina Mendoza", "founderBirthYear": "1975"},
                         cookie_hdr=co_ck,
                     )
-                    t_other_id = t_other["tree"]["id"]
+                    app_other_t = post_json(
+                        "/api/family/resolve-approval",
+                        {"requestId": req_other_t["request"]["id"], "decision": "approve"},
+                        cookie_hdr=owner_ck,
+                    )
+                    t_other_id = app_other_t["createdTree"]["id"]
                     post_json(
                         "/api/family/permissions",
                         {"treeId": t_other_id, "action": "add_viewer", "email": "otro.exclusivo@gmail.com"},
@@ -2070,6 +2076,183 @@ class FamilyTreeServerTests(unittest.TestCase):
                     finally:
                         httpd.shutdown()
                         httpd.server_close()
+
+    def test_production_feedback_features(self):
+        """Nuevos pendientes de prueba en producción: streaming 100MB, enlaces YT/Drive, branch opcional, /api/geocode, HEAD/Connection:close y aprobación de árboles con enlace GitHub."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            tmp_state = tmp_path / "familia_estado.json"
+            tmp_uploads = tmp_path / "uploads"
+
+            with mock.patch.object(server, "STATE_FILE", tmp_state), mock.patch.object(
+                server, "UPLOADS_DIR", tmp_uploads
+            ), mock.patch.object(server, "PUBLIC_DIR", tmp_path):
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FamilyTreeHandler)
+                port = httpd.server_address[1]
+                th = threading.Thread(target=httpd.serve_forever, daemon=True)
+                th.start()
+                base_url = f"http://127.0.0.1:{port}"
+
+                def get_json(path, cookie_hdr=None):
+                    hdrs = {"Cookie": cookie_hdr} if cookie_hdr else {}
+                    req = urllib.request.Request(f"{base_url}{path}", headers=hdrs)
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                def post_json(path, payload, cookie_hdr=None):
+                    hdrs = {"Content-Type": "application/json"}
+                    if cookie_hdr:
+                        hdrs["Cookie"] = cookie_hdr
+                    req = urllib.request.Request(
+                        f"{base_url}{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=hdrs,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                owner_ck = _auth_cookie("martin.alvarez@gmail.com")
+                co_ck = _auth_cookie("elena.conti@gmail.com")
+
+                try:
+                    # 1. HEAD / devuelve 200 y Connection: close (evita 502 por keep-alive detrás de Funnel)
+                    (tmp_path / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+                    req_head = urllib.request.Request(f"{base_url}/", method="HEAD")
+                    with urllib.request.urlopen(req_head, timeout=5) as r_head:
+                        self.assertEqual(r_head.status, 200)
+                        self.assertEqual((r_head.headers.get("Connection") or "").lower(), "close")
+
+                    # 2. Streaming binario POST /api/family/upload-file (100 MB video support)
+                    mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+                    req_up_bin = urllib.request.Request(
+                        f"{base_url}/api/family/upload-file?treeId=default&memberId=abuelo-pat&mediaType=video&title=VideoStream&date=2026&fileName=clip.mp4&mimeType=video/mp4&youtubeUpload=0",
+                        data=mp4_bytes,
+                        headers={"Content-Type": "video/mp4", "Cookie": owner_ck},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_up_bin, timeout=5) as r_bin:
+                        bin_res = json.loads(r_bin.read().decode("utf-8"))
+                    self.assertTrue(bin_res["ok"])
+                    vid_url = "/" + bin_res["member"]["videos"][-1]["videoUrl"].lstrip("./")
+                    with urllib.request.urlopen(
+                        urllib.request.Request(f"{base_url}{vid_url}", headers={"Cookie": owner_ck}),
+                        timeout=5,
+                    ) as r_dl:
+                        self.assertEqual(r_dl.read(), mp4_bytes)
+
+                    # 3. Enlaces directos de Google Drive y YouTube en video
+                    gd_res = post_json(
+                        "/api/family/upload",
+                        {
+                            "memberId": "abuelo-pat",
+                            "mediaType": "video",
+                            "title": "Video Drive",
+                            "date": "1990",
+                            "externalVideoUrl": "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/view?usp=sharing",
+                        },
+                        cookie_hdr=owner_ck,
+                    )
+                    gd_v = gd_res["member"]["videos"][-1]
+                    self.assertEqual(gd_v["videoProvider"], "gdrive")
+                    self.assertEqual(gd_v["driveVideoId"], "1AbCdEfGhIjKlMnOpQrStUv")
+                    self.assertIn("/preview", gd_v["drivePreviewUrl"])
+
+                    yt_res = post_json(
+                        "/api/family/upload",
+                        {
+                            "memberId": "abuelo-pat",
+                            "mediaType": "video",
+                            "title": "Video YT",
+                            "date": "1992",
+                            "externalVideoUrl": "https://youtu.be/dQw4w9WgXcQ",
+                        },
+                        cookie_hdr=owner_ck,
+                    )
+                    yt_v = yt_res["member"]["videos"][-1]
+                    self.assertEqual(yt_v["videoProvider"], "youtube")
+                    self.assertEqual(yt_v["youtubeUnlistedId"], "dQw4w9WgXcQ")
+
+                    # 4. Rama familiar opcional ("ninguna")
+                    sp_res = post_json(
+                        "/api/family/member",
+                        {
+                            "member": {
+                                "id": "pareja-sin-rama",
+                                "name": "Laura Gómez",
+                                "role": "Pareja de Roberto",
+                                "generation": 2,
+                                "branch": "ninguna",
+                                "birthYear": "1968",
+                                "deathYear": "Presente",
+                            }
+                        },
+                        cookie_hdr=owner_ck,
+                    )
+                    self.assertEqual(sp_res["member"]["branch"], "ninguna")
+
+                    # 5. Geocodificación /api/geocode (buscador y mapa inverso)
+                    with mock.patch.object(
+                        server,
+                        "nominatim_geocode_query",
+                        return_value={"results": [{"label": "San Antonio de Areco, Buenos Aires, Argentina", "lat": -34.25, "lon": -59.47}]},
+                    ):
+                        geo_q = get_json("/api/geocode?q=Areco", cookie_hdr=owner_ck)
+                        self.assertEqual(geo_q["results"][0]["label"], "San Antonio de Areco, Buenos Aires, Argentina")
+
+                    with mock.patch.object(
+                        server,
+                        "nominatim_geocode_query",
+                        return_value={"result": {"label": "Lucca, Toscana, Italia", "lat": 43.84, "lon": 10.50}},
+                    ):
+                        geo_rev = get_json("/api/geocode?lat=43.84&lon=10.50", cookie_hdr=owner_ck)
+                        self.assertEqual(geo_rev["result"]["label"], "Lucca, Toscana, Italia")
+
+                    # 6. Flujo de creación de árbol: PIN rechazado (403 + githubRepoUrl), Co-editor solicita -> rechazo con link GitHub -> nueva solicitud aprobada
+                    post_json(
+                        "/api/family/access-codes",
+                        {"action": "create", "code": "INV-PIN", "label": "Invitado", "role": "Co-editor", "days": 7},
+                        cookie_hdr=owner_ck,
+                    )
+                    pin_ck = _auth_cookie("codigo:inv-pin", name="Inv")
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_pin_t:
+                        post_json("/api/trees", {"name": "Árbol PIN"}, cookie_hdr=pin_ck)
+                    self.assertEqual(ctx_pin_t.exception.code, 403)
+                    pin_err = json.loads(ctx_pin_t.exception.read().decode("utf-8"))
+                    self.assertIn("github.com/vaniawer/veta-arbol-familiar", pin_err.get("githubRepoUrl", ""))
+                    ctx_pin_t.exception.close()
+
+                    req_rej = post_json(
+                        "/api/trees",
+                        {"name": "Familia Rechazada", "founderName": "Elena Conti", "founderBirthYear": "1970"},
+                        cookie_hdr=co_ck,
+                    )
+                    self.assertEqual(req_rej["status"], "pending_approval")
+                    post_json(
+                        "/api/family/resolve-approval",
+                        {"requestId": req_rej["request"]["id"], "decision": "reject"},
+                        cookie_hdr=owner_ck,
+                    )
+                    co_trees = get_json("/api/trees", cookie_hdr=co_ck)
+                    self.assertFalse(co_trees["canCreateDirectly"])
+                    self.assertTrue(co_trees["isGoogleAccount"])
+                    self.assertEqual(co_trees["rejectedTreeRequests"][0]["treeName"], "Familia Rechazada")
+                    self.assertIn("veta-arbol-familiar", co_trees["rejectedTreeRequests"][0]["githubRepoUrl"])
+
+                    req_ok = post_json(
+                        "/api/trees",
+                        {"name": "Familia Aprobada", "founderName": "Elena Conti", "founderBirthYear": "1970"},
+                        cookie_hdr=co_ck,
+                    )
+                    app_ok = post_json(
+                        "/api/family/resolve-approval",
+                        {"requestId": req_ok["request"]["id"], "decision": "approve"},
+                        cookie_hdr=owner_ck,
+                    )
+                    self.assertEqual(app_ok["createdTree"]["name"], "Familia Aprobada")
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
 
 
 if __name__ == "__main__":

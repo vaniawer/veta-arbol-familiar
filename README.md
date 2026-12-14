@@ -126,4 +126,18 @@ Para publicar en un servidor Linux sin pantalla (y con tu cuenta real de Google 
    sudo tailscale funnel --bg 8765
    ```
 
+3. **Respaldo automático en Google Drive con `rclone` (base de datos + multimedia):**
+   ```bash
+   # Configurá tu remoto "gdrive" una sola vez con: rclone config
+   cp deploy/backup-gdrive.sh.example deploy/backup-gdrive.sh
+   chmod +x deploy/backup-gdrive.sh
+   sudo cp deploy/arbol-familiar-backup.service.example /etc/systemd/system/arbol-familiar-backup.service
+   sudo cp deploy/arbol-familiar-backup.timer.example /etc/systemd/system/arbol-familiar-backup.timer
+   # Editá <TU_USUARIO> y <RUTA_REPO> en arbol-familiar-backup.service
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now arbol-familiar-backup.timer
+   ```
+   - Los snapshots JSON de `data/` se guardan con retención de **30 días** en Drive junto con la sincronización incremental de `public/uploads/`.
+   - Para videos pesados sin consumir ancho de banda del servidor, podés pegar directamente un enlace de **Google Drive** (con selector de calidad adaptativo) o de **YouTube Oculto**.
+
 Cuando decidas migrar al ecosistema Google Cloud, revisá [`PLAN_DESPLIEGUE_GOOGLE.md`](PLAN_DESPLIEGUE_GOOGLE.md) (**Firebase Hosting + Google Cloud Run + Google Drive**).
