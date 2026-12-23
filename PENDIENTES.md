@@ -525,3 +525,11 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 - **Descripción:** En el ordenamiento automático (`tidy_family_layout()`) y la carga masiva de hijos (`_post_bulk_members()`), las familias descentradas respecto del eje central alinean su **1er hijo** en vertical exacta bajo el progenitor más cercano al centro (`max(parent_xs)` a la izquierda, `min(parent_xs)` a la derecha) y acumulan el resto de los hijos hacia afuera (izquierda o derecha según corresponda), manteniendo centrados los hijos de la pareja central. Además, las parejas vinculadas se separan dinámicamente según la cantidad de hijos en común (`295 px` con 0–1 hijo, `+28 px` por hijo adicional hasta un tope de `435 px` con 6+ hijos) para dejar más visible el inicio de las líneas de descendencia.
 - **Archivos involucrados:**
   - `server.py` (`tidy_family_layout()`, `_partner_step()`, `_resolve_row_overlaps()`, `_post_bulk_members()`), `test_server.py`, `README.md`
+
+---
+
+## 55. Ordenamiento cronológico izquierda → derecha (mayor a menor) por rama en todas las vistas
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Mantener siempre el orden cronológico de **izquierda a derecha de mayor a menor** (con desempate completo por `(año, mes, día)` en `_birth_date_sort_key()` y `compareMembersByBirthDate()`), preservando **rama paterna a la izquierda** y **rama materna a la derecha**. En familias descentradas a la izquierda, el hijo **menor** se alinea verticalmente bajo el progenitor más cercano al centro y los hermanos mayores se extienden hacia la izquierda; en familias a la derecha, el hijo **mayor** se alinea bajo el progenitor más cercano al centro y los hermanos menores se extienden hacia la derecha. El ordenamiento por rama y edad se aplica también a **Foco en Familiar**, **Lista**, chips de la biografía y carga masiva de hijos. El reordenamiento del lienzo en producción permanece manual por usuario (**✨ Ordenar mapa**).
+- **Archivos involucrados:**
+  - `server.py` (`_birth_date_sort_key()`, `tidy_family_layout()`, `_post_bulk_members()`), `public/app.js` (`parseDateParts()`, `compareMembersByBranchAndAge()`, `getMemberSiblings()`, `renderCompactListView()`, `renderFocusView()`), `public/sw.js` (`v26`), `public/index.html`, `test_server.py`, `README.md`

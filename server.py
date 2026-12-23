@@ -1331,10 +1331,39 @@ def normalize_canvas_left_margin(members, min_x=1200):
     return members
 
 
-def _birth_year_sort_key(member_obj):
+def _birth_date_sort_key(member_obj):
+    """Clave cronológica comparable (año, mes, día) para ordenar de mayor (más antiguo) a menor."""
     raw = str(member_obj.get("birthYear") or "").strip()
+    if not raw:
+        return (9999, 99, 99)
+
+    # YYYY-MM-DD
+    m_iso = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", raw)
+    if m_iso:
+        return (int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+
+    # DD/MM/YYYY o DD-MM-YYYY
+    m_dmy = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$", raw)
+    if m_dmy:
+        return (int(m_dmy.group(3)), int(m_dmy.group(2)), int(m_dmy.group(1)))
+
+    # YYYY-MM o MM/YYYY
+    m_ym = re.match(r"^(\d{4})-(\d{1,2})$", raw)
+    if m_ym:
+        return (int(m_ym.group(1)), int(m_ym.group(2)), 99)
+    m_my = re.match(r"^(\d{1,2})[/-](\d{4})$", raw)
+    if m_my:
+        return (int(m_my.group(2)), int(m_my.group(1)), 99)
+
+    # Solo año de 4 dígitos
     m_year = re.search(r"\b(\d{4})\b", raw)
-    return int(m_year.group(1)) if m_year else 9999
+    if m_year:
+        return (int(m_year.group(1)), 99, 99)
+
+    return (9999, 99, 99)
+
+
+_birth_year_sort_key = _birth_date_sort_key
 
 
 def parse_bulk_members_csv(csv_text):
@@ -1446,7 +1475,7 @@ def tidy_family_layout(members):
     def _member_sort_key(m):
         return (
             branch_order.get(_effective_branch(m), 1),
-            _birth_year_sort_key(m),
+            _birth_date_sort_key(m),
             m.get("x", 0),
             m.get("id", ""),
         )
@@ -1477,7 +1506,7 @@ def tidy_family_layout(members):
                 if cand["id"] not in seen:
                     seen.add(cand["id"])
                     queue.append(cand)
-        cluster.sort(key=lambda x: (_birth_year_sort_key(x), x.get("x", 0), x.get("id", "")))
+        cluster.sort(key=lambda x: (_birth_date_sort_key(x), x.get("x", 0), x.get("id", "")))
         return cluster
 
     def _expand_member_with_partners(hub, gen, visited, partner_on_left=False):
@@ -1733,11 +1762,10 @@ def tidy_family_layout(members):
                     visited.add(item["id"])
                 units.append((s["id"], sub_seq))
 
-            # Para familias descentradas a la IZQUIERDA, invertir el orden de hijos:
-            # el 1er hijo queda al extremo derecho (bajo el padre/madre más cercano al centro) y los demás hacia la izquierda.
-            anchor_member_id = cluster[0]["id"]
-            if blk_side == "left" and len(units) > 1:
-                units.reverse()
+            # Mantener SIEMPRE el orden cronológico izquierda -> derecha (mayor -> menor):
+            # - Lado izquierdo: el hijo MENOR queda alineado bajo max(parent_xs) y los mayores se extienden a la izquierda.
+            # - Lado derecho: el hijo MAYOR queda alineado bajo min(parent_xs) y los menores se extienden a la derecha.
+            anchor_member_id = cluster[-1]["id"] if blk_side == "left" else cluster[0]["id"]
 
             seq = []
             for _, sub_seq in units:
@@ -5378,6 +5406,9 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 )
             cleaned_entries.append({"name": full_name, "birthYear": birth_date})
 
+        if relation == "children":
+            cleaned_entries.sort(key=lambda e: _birth_date_sort_key({"birthYear": e["birthYear"]}))
+
         existing_ref_parents = list(
             dict.fromkeys(str(p).strip() for p in (ref_member.get("parentIds") or []) if str(p).strip())
         )
@@ -5486,8 +5517,8 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             base_y = ref_y + 270
             if p_center < tree_axis_x - 60:
                 slot_dir = "left"
-                step_dir = "left"
-                start_x = max(parent_xs)
+                step_dir = "right"
+                start_x = max(parent_xs) - (count - 1) * 295
             elif p_center > tree_axis_x + 60:
                 slot_dir = "right"
                 step_dir = "right"

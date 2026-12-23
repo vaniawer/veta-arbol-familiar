@@ -2798,25 +2798,26 @@ class FamilyTreeServerTests(unittest.TestCase):
                 "id": f"n{i}", "name": f"Hijo Iván {i}", "generation": 3, "branch": "ambas",
                 "birthYear": yr, "x": 100 * i, "y": 650, "parentIds": ["natalia", "ivan"],
             })
-        # 6 hijos de Erica (familia derecha)
-        for i, yr in enumerate(("2014", "2016", "2018", "2020", "2021", "2024"), start=1):
+        # 6 hijos de Erica (familia derecha, incluyendo dos en 2021 con distinta fecha mes/día)
+        erica_dates = ("2014", "2016", "2018", "15/02/2021", "2021-11-20", "2024")
+        for i, yr in enumerate(erica_dates, start=1):
             members.append({
                 "id": f"e{i}", "name": f"Hijo Erica {i}", "generation": 3, "branch": "ambas",
-                "birthYear": yr, "x": 200 * i, "y": 650, "parentIds": ["erica"],
+                "birthYear": yr, "x": 200 * (7 - i), "y": 650, "parentIds": ["erica"],
             })
 
         server.tidy_family_layout(members)
         by_id = {m["id"]: m for m in members}
 
-        # Erica a la derecha: e1 alineado bajo Erica y e2..e6 acumulados hacia la derecha
+        # Erica a la derecha: orden mayor->menor (izq->der), e1 alineado bajo Erica y e2..e6 hacia la derecha
         self.assertEqual(by_id["e1"]["x"], by_id["erica"]["x"])
         for i in range(1, 6):
             self.assertLess(by_id[f"e{i}"]["x"], by_id[f"e{i + 1}"]["x"])
 
-        # Natalia ♥ Iván a la izquierda: n1 alineado bajo Iván (más cercano al centro) y n2..n3 hacia la izquierda
-        self.assertEqual(by_id["n1"]["x"], by_id["ivan"]["x"])
-        self.assertLess(by_id["n3"]["x"], by_id["n2"]["x"])
-        self.assertLess(by_id["n2"]["x"], by_id["n1"]["x"])
+        # Natalia ♥ Iván a la izquierda: orden mayor->menor (izq->der), n3 (menor) alineado bajo Iván y mayores hacia la izquierda
+        self.assertEqual(by_id["n3"]["x"], by_id["ivan"]["x"])
+        self.assertLess(by_id["n1"]["x"], by_id["n2"]["x"])
+        self.assertLess(by_id["n2"]["x"], by_id["n3"]["x"])
 
         # Separación dinámica entre padres según cantidad de hijos en común
         self.assertEqual(by_id["silvia"]["x"] - by_id["walter"]["x"], 323)   # 2 hijos
@@ -2944,7 +2945,38 @@ class FamilyTreeServerTests(unittest.TestCase):
                     data_after_err = server.load_family_data()
                     self.assertEqual(len(data_after_err["members"]), count_before)
 
-                    # 5. Límite estricto de 2 padres en bulk parents
+                    # 5. Carga masiva desordenada en lado izquierdo: ordena mayor->menor y alinea el menor bajo padre interno
+                    post_json(
+                        "/api/family/member",
+                        {
+                            "member": {
+                                "id": "izq-p1", "name": "Izq P1", "role": "Tío", "generation": 2,
+                                "branch": "paterna", "birthYear": "1968", "deathYear": "Presente",
+                                "x": -1200, "y": 380, "parentIds": [], "partnerships": [],
+                            }
+                        },
+                        cookie_hdr=owner_ck,
+                    )
+                    res_izq = post_json(
+                        "/api/family/bulk-members",
+                        {
+                            "referenceMemberId": "izq-p1",
+                            "relation": "children",
+                            "csvText": "Menor,Izq,2019\nMayor,Izq,2015\nMedio,Izq,2017\n",
+                        },
+                        cookie_hdr=owner_ck,
+                    )
+                    self.assertTrue(res_izq["ok"])
+                    iby = {m["id"]: m for m in res_izq["members"]}
+                    c_mayor, c_medio, c_menor = res_izq["createdIds"]
+                    self.assertEqual(iby[c_mayor]["birthYear"], "2015")
+                    self.assertEqual(iby[c_medio]["birthYear"], "2017")
+                    self.assertEqual(iby[c_menor]["birthYear"], "2019")
+                    self.assertLess(iby[c_mayor]["x"], iby[c_medio]["x"])
+                    self.assertLess(iby[c_medio]["x"], iby[c_menor]["x"])
+                    self.assertEqual(iby[c_menor]["x"], iby["izq-p1"]["x"])
+
+                    # 6. Límite estricto de 2 padres en bulk parents
                     res_p = post_json(
                         "/api/family/bulk-members",
                         {

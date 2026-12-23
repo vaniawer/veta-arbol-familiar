@@ -7,7 +7,7 @@ Aplicación web local y PWA instalable para explorar, preservar y editar de form
 ## ✨ Características Principales
 
 ### 🗺️ Visualización y Navegación
-- **Múltiples vistas:** Lienzo genealógico amplio (`6000 × 3200`, arrastre libre incluso hacia la izquierda en `x` negativo, zoom mínimo `20%`) con curvas Bézier, bandas de generación y minimapa dinámicos, y **auto-ordenado direccional por rama** (hermanos paternos a la izquierda, pareja puente al centro, hermanos maternos a la derecha, con margen izquierdo amplio; las familias descentradas alinean su 1er hijo bajo el progenitor más cercano al centro y apilan los demás hijos hacia afuera, y las parejas se separan dinámicamente según la cantidad de hijos en común para mostrar mejor el inicio de la línea de descendencia); además de vista **Foco en Familiar** (optimizada para pantallas chicas), vista **Lista** y **Línea de Tiempo** cronológica.
+- **Múltiples vistas:** Lienzo genealógico amplio (`6000 × 3200`, arrastre libre incluso hacia la izquierda en `x` negativo, zoom mínimo `20%`) con curvas Bézier, bandas de generación y minimapa dinámicos, y **auto-ordenado por rama y edad** (rama paterna a la izquierda, pareja puente al centro, rama materna a la derecha, siempre de **mayor a menor** de izquierda a derecha con desempate por mes y día; en familias descentradas a la izquierda se alinea el hijo **menor** bajo el progenitor más cercano al centro y los mayores hacia la izquierda, mientras que en familias a la derecha se alinea el hijo **mayor** y los menores hacia la derecha; las parejas se separan dinámicamente según la cantidad de hijos en común); además de vista **Foco en Familiar**, vista **Lista** y ficha de biografía ordenadas con el mismo criterio de rama y edad.
 - **N-nupcias y vínculos complejos:** Soporte para múltiples parejas/matrimonios con símbolos distintivos (`♡ / ♥ / †`) y relaciones familiares extendidas.
 - **Edad dinámica automática:** Calcula y muestra la edad actual o la edad de fallecimiento (`84 años` / `† 81 años`) en tarjetas, foco, lista y ficha de perfil.
 - **Interfaz responsiva y PWA offline:** Menú lateral colapsable (con nombre de la familia, contador de integrantes y rol), panel deslizable de vistas exclusivo en móvil, favicon SVG y título dinámico en la pestaña del navegador (`🌳 Familia ...`) y URL sincronizada (`?tree=<id>`).
@@ -52,7 +52,7 @@ Disponible exclusivamente para **Propietario** y **Co-editores** desde **Menú l
 - [`public/sw.js`](public/sw.js): Service Worker para funcionamiento offline y actualización de caché.
 - [`.env.example`](.env.example): Plantilla de variables de entorno para `GEMINI_API_KEY` y `OLLAMA_MODEL`.
 - [`test_server.py`](test_server.py): Suite de pruebas unitarias de integridad, seguridad, OCR, multi-árbol y endpoints.
-- [`PENDIENTES.md`](PENDIENTES.md): Historial completo de mejoras resueltas (1 al 54).
+- [`PENDIENTES.md`](PENDIENTES.md): Historial completo de mejoras resueltas (1 al 55).
 - [`PLAN_DESPLIEGUE_GOOGLE.md`](PLAN_DESPLIEGUE_GOOGLE.md): Guía arquitectónica para desplegar gratis en el ecosistema Google (Firebase Hosting `*.web.app` + Cloud Run + Google Drive 5 TB / Google AI Pro + Google Sign-In real).
 
 ---

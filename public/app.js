@@ -263,8 +263,35 @@ function parseDateParts(rawVal) {
   if (dmy) return { y: Number(dmy[3]), m: Number(dmy[2]), d: Number(dmy[1]) };
   const my = text.match(/^(\d{1,2})[/-](\d{4})$/);
   if (my) return { y: Number(my[2]), m: Number(my[1]), d: null };
+  const ym = text.match(/^(\d{4})-(\d{1,2})$/);
+  if (ym) return { y: Number(ym[1]), m: Number(ym[2]), d: null };
   const yr = text.match(/\b(\d{4})\b/);
   return yr ? { y: Number(yr[1]), m: null, d: null } : null;
+}
+
+function getMemberBranchRank(member) {
+  const br = String(member?.branch || "ninguna").trim().toLowerCase();
+  if (br === "paterna") return 0;
+  if (br === "materna") return 2;
+  return 1;
+}
+
+function compareMembersByBirthDate(a, b) {
+  const pa = parseDateParts(a?.birthYear);
+  const pb = parseDateParts(b?.birthYear);
+  const ta = pa ? [pa.y, pa.m ?? 99, pa.d ?? 99] : [9999, 99, 99];
+  const tb = pb ? [pb.y, pb.m ?? 99, pb.d ?? 99] : [9999, 99, 99];
+  for (let i = 0; i < 3; i++) {
+    if (ta[i] !== tb[i]) return ta[i] - tb[i];
+  }
+  return String(a?.name || "").localeCompare(String(b?.name || ""), "es");
+}
+
+function compareMembersByBranchAndAge(a, b) {
+  const ra = getMemberBranchRank(a);
+  const rb = getMemberBranchRank(b);
+  if (ra !== rb) return ra - rb;
+  return compareMembersByBirthDate(a, b);
 }
 
 function formatMemberAge(member) {
@@ -797,6 +824,7 @@ function getMemberSiblings(member) {
       results.push({ member: other, isHalf });
     }
   });
+  results.sort((a, b) => compareMembersByBranchAndAge(a.member, b.member));
   return results;
 }
 
@@ -1860,6 +1888,7 @@ function renderFamilyRelationshipChips(member) {
 
   state.members
     .filter((m) => (m.parentIds || []).includes(member.id))
+    .sort(compareMembersByBranchAndAge)
     .forEach((child) => {
       const coParentId = (child.parentIds || []).find((pid) => pid !== member.id && byId[pid]);
       const coParentTxt = coParentId ? ` (con ${byId[coParentId].name})` : "";
@@ -2980,6 +3009,7 @@ function renderCompactListView() {
     .map((gen) => {
       const items = state.members
         .filter((m) => Number(m.generation ?? 1) === gen && matchesFilter(m))
+        .sort(compareMembersByBranchAndAge)
         .map(
           (m) => `
           <div class="family-node" style="position:static;width:100%;" data-list-member="${escapeHTML(m.id)}">
@@ -3025,11 +3055,16 @@ function renderFocusView() {
     state.members[0];
   state.focusMemberId = active.id;
 
-  const parents = (active.parentIds || []).map((pid) => byId[pid]).filter(Boolean);
+  const parents = (active.parentIds || [])
+    .map((pid) => byId[pid])
+    .filter(Boolean)
+    .sort(compareMembersByBranchAndAge);
   const partnerships = getMemberPartnerships(active)
     .map((p) => ({ ...p, member: byId[p.partnerId] }))
     .filter((p) => Boolean(p.member));
-  const children = state.members.filter((m) => (m.parentIds || []).includes(active.id));
+  const children = state.members
+    .filter((m) => (m.parentIds || []).includes(active.id))
+    .sort(compareMembersByBranchAndAge);
   const siblings = getMemberSiblings(active);
 
   const miniCardHTML = (m, badgeText = "") => `
