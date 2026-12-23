@@ -1473,7 +1473,10 @@ def tidy_family_layout(members):
         return "ambas"
 
     def _member_sort_key(m):
+        # Priorizar vínculos de sangre para que ninguna pareja sin padres absorba antes a su cónyuge y rompa el clúster
+        kin_priority = 0 if _parents_in_tree(m) else (1 if (m.get("siblingIds") or []) else 2)
         return (
+            kin_priority,
             branch_order.get(_effective_branch(m), 1),
             _birth_date_sort_key(m),
             m.get("x", 0),
@@ -1867,8 +1870,16 @@ def tidy_family_layout(members):
                 if any(pid in member_ids for pid in (m.get("parentIds") or []))
             ]
             if child_xs:
+                active_pids = {
+                    pid for m in members for pid in (m.get("parentIds") or []) if pid in member_ids
+                }
+                parent_offsets = [
+                    rel_x for item, rel_x in zip(blk["members"], blk["offsets"])
+                    if item["id"] in active_pids
+                ]
+                anchor_rel = (min(parent_offsets) + max(parent_offsets)) / 2 if parent_offsets else blk["span"] / 2
                 children_center = (min(child_xs) + max(child_xs)) / 2
-                blk["origin"] = round(children_center - blk["span"] / 2)
+                blk["origin"] = round(children_center - anchor_rel)
                 moved = True
         if moved:
             _resolve_row_overlaps(row_blocks)

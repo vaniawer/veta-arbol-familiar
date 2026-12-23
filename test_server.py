@@ -2788,9 +2788,9 @@ class FamilyTreeServerTests(unittest.TestCase):
             {"id": "walter", "name": "Walter", "generation": 1, "branch": "paterna", "x": 690, "y": 110, "spouseId": "silvia", "siblingIds": ["rogelio", "delma"], "parentIds": []},
             {"id": "silvia", "name": "Silvia", "generation": 1, "branch": "materna", "x": 985, "y": 110, "spouseId": "walter", "siblingIds": ["jose"], "parentIds": []},
             {"id": "jose", "name": "José", "generation": 1, "branch": "materna", "x": 1280, "y": 110, "siblingIds": ["silvia"], "parentIds": []},
-            {"id": "natalia", "name": "Natalia", "generation": 2, "branch": "ninguna", "x": 300, "y": 380, "spouseId": "ivan", "parentIds": []},
-            {"id": "ivan", "name": "Iván", "generation": 2, "branch": "ambas", "birthYear": "1988", "x": 595, "y": 380, "spouseId": "natalia", "parentIds": ["walter", "silvia"]},
-            {"id": "erica", "name": "Erica", "generation": 2, "branch": "ambas", "birthYear": "1991", "x": 950, "y": 380, "parentIds": ["walter", "silvia"]},
+            {"id": "natalia", "name": "Natalia", "generation": 2, "branch": "ninguna", "birthYear": "19/12/1985", "x": 300, "y": 380, "spouseId": "ivan", "parentIds": []},
+            {"id": "ivan", "name": "Iván", "generation": 2, "branch": "ambas", "birthYear": "13/03/1986", "x": 595, "y": 380, "spouseId": "natalia", "parentIds": ["walter", "silvia"]},
+            {"id": "erica", "name": "Erica", "generation": 2, "branch": "ambas", "birthYear": "04/06/1988", "x": 950, "y": 380, "parentIds": ["walter", "silvia"]},
         ]
         # 3 hijos de Natalia ♥ Iván (familia izquierda)
         for i, yr in enumerate(("2015", "2017", "2019"), start=1):
@@ -2808,6 +2808,17 @@ class FamilyTreeServerTests(unittest.TestCase):
 
         server.tidy_family_layout(members)
         by_id = {m["id"]: m for m in members}
+
+        # Incluso si Natalia nació antes que Iván, Iván (mayor) queda a la izquierda de Erica (menor)
+        self.assertLess(by_id["natalia"]["x"], by_id["ivan"]["x"])
+        self.assertLess(by_id["ivan"]["x"], by_id["erica"]["x"])
+
+        # Los progenitores reales (Walter ♥ Silvia) quedan centrados sobre sus hijos (Iván y Erica)
+        self.assertAlmostEqual(
+            (by_id["walter"]["x"] + by_id["silvia"]["x"]) / 2,
+            (by_id["ivan"]["x"] + by_id["erica"]["x"]) / 2,
+            delta=1,
+        )
 
         # Erica a la derecha: orden mayor->menor (izq->der), e1 alineado bajo Erica y e2..e6 hacia la derecha
         self.assertEqual(by_id["e1"]["x"], by_id["erica"]["x"])
