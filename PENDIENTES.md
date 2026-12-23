@@ -501,3 +501,19 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 - **Descripción:** Renombrar "Cartas / Voz" a **"Recuerdos"**, permitir subir o grabar con micrófono audios de hasta **10 minutos** (validados en navegador y servidor) para transcribirlos a texto editable con Gemini (con solicitud de aprobación para co-editores sin clave), más soporte interno oculto de fallback offline (`LOCAL_STT_FALLBACK=1`) en servidor.
 - **Archivos involucrados:**
   - `server.py` (`transcribe_audio_via_gemini()`, `probe_audio_duration()`, `_transcribe_audio_local_fallback()`, `extract_document_text()`, `_post_upload()`, `_post_request_cloud_ocr()`, `_handle_post_resolve_approval()`), `public/index.html`, `public/app.js`, `public/sw.js` (`v24`), `test_server.py`
+
+---
+
+## 52. Lienzo ampliado con margen izquierdo holgado y ordenamiento automático por rama corregido
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Ampliar los límites del lienzo (`6000 × 3200`, arrastre libre en `x: -6000..12000` / `y: -2000..8000`, zoom mínimo `0.20`), calcular dinámicamente las bandas de generación y el minimapa (soportando coordenadas negativas y árboles muy anchos) y corregir `tidy_family_layout()` para detectar parejas puente (`paterna ↔ materna`), ubicar todos los hermanos paternos estrictamente a la izquierda y todos los maternos estrictamente a la derecha con margen izquierdo amplio (`TARGET_LEFT_MARGIN = 1400`) y corrimiento par para preservar el redondeo de puntos medios `.5`.
+- **Archivos involucrados:**
+  - `server.py` (`tidy_family_layout()`, `normalize_canvas_left_margin()`, `_post_member()`), `public/app.js` (`renderGenerationBands()`, `setupCanvasInteractions()`, `fitTreeToScreen()`, `renderMinimap()`), `public/styles.css`, `public/index.html`, `public/sw.js` (`v25`), `test_server.py`
+
+---
+
+## 53. Apartado "Herramientas → Carga masiva" con tabla estilo hoja de cálculo e importación CSV
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Incorporar el apartado **`🧰 Herramientas`** con **`📥 Carga masiva`** en el menú lateral (debajo de *Administración y Seguridad* y por encima de *Proyecto y Contacto*, visible solo para Propietario y Co-editores). Incluye aviso explícito de que todos los ingresos del lote deben pertenecer a un mismo nivel genealógico, selectores de pariente de referencia, parentesco (`Hijos/as`, `Hermanos/as`, `Padres/Madres`, `Parejas`), segundo progenitor opcional y rama, tabla editable estilo hoja de cálculo (`Nombre`, `Apellido`, `Nacimiento`) con navegación por `Tab`/`Enter`, pegado directo desde Excel/Google Sheets/CSV, importación de `.csv`, validación en vivo y endpoint atómico `POST /api/family/bulk-members` (máx. 100 por lote).
+- **Archivos involucrados:**
+  - `server.py` (`parse_bulk_members_csv()`, `_post_bulk_members()`), `public/index.html`, `public/styles.css`, `public/app.js` (`parseBulkCsvClient()`, `setupBulkImportModal()`, `updateRoleUI()`), `public/sw.js` (`v25`), `test_server.py`

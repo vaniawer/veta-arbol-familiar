@@ -170,6 +170,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupDatePickers();
   setupAvatarCropper();
   setupMemberModal();
+  setupBulkImportModal();
 
   const urlTree = new URLSearchParams(window.location.search).get("tree");
   if (urlTree) state.currentTreeId = urlTree.trim().toLowerCase();
@@ -485,6 +486,7 @@ function updateRoleUI() {
   if (editorQuickIcons) editorQuickIcons.classList.toggle("hidden", !canEdit);
   // Punto 7: Bloquear acceso de Lectores a "Administración y Seguridad" incluso en modo local
   if (adminSecuritySection) adminSecuritySection.classList.toggle("hidden", !canEdit);
+  document.getElementById("tools-section")?.classList.toggle("hidden", !canEdit);
   if (quickSwitchWrap) quickSwitchWrap.classList.toggle("hidden", !(canEdit && state.demoLoginEnabled));
   if (drawerEditBox) drawerEditBox.classList.toggle("hidden", !canEdit);
   if (touchModeBtn) touchModeBtn.classList.toggle("hidden", !canEdit);
@@ -867,7 +869,9 @@ function renderGenerationBands() {
   });
 
   const sortedGens = Array.from(gensMap.keys()).sort((a, b) => a - b);
-  const maxX = Math.max(1500, ...state.members.map((m) => m.x + 320));
+  const minX = state.members.length ? Math.min(60, ...state.members.map((m) => m.x - 140)) : 60;
+  const maxX = Math.max(minX + 1800, ...state.members.map((m) => m.x + 380));
+  const bandWidth = maxX - minX;
 
   container.innerHTML = sortedGens
     .map((g) => {
@@ -875,7 +879,7 @@ function renderGenerationBands() {
       const minY = Math.min(...ys);
       const bandTop = Math.max(16, minY - 58);
       return `
-        <div class="gen-band" style="top: ${bandTop}px; width: ${maxX}px;">
+        <div class="gen-band" style="left: ${minX}px; top: ${bandTop}px; width: ${bandWidth}px;">
           <span class="gen-tag">${getGenerationLabel(g)}</span>
         </div>
       `;
@@ -1322,8 +1326,8 @@ function setupCanvasInteractions() {
       const newX = (e.clientX - state.panX) / state.scale - state.nodeDragOffsetX;
       const newY = (e.clientY - state.panY) / state.scale - state.nodeDragOffsetY;
 
-      member.x = Math.max(20, Math.min(2400, newX));
-      member.y = Math.max(20, Math.min(2000, newY));
+      member.x = Math.max(-6000, Math.min(12000, newX));
+      member.y = Math.max(-2000, Math.min(8000, newY));
 
       const card = document.querySelector(`.family-node[data-id="${member.id}"]`);
       if (card) {
@@ -1404,7 +1408,7 @@ function setupCanvasInteractions() {
         if (state.pinchStartDist < 10) return;
 
         const factor = dist / state.pinchStartDist;
-        const newScale = Math.min(1.75, Math.max(0.32, state.pinchStartScale * factor));
+        const newScale = Math.min(1.75, Math.max(0.20, state.pinchStartScale * factor));
 
         state.panX = state.pinchMidX - ((state.pinchMidX - state.panX) / state.scale) * newScale;
         state.panY = state.pinchMidY - ((state.pinchMidY - state.panY) / state.scale) * newScale;
@@ -1428,7 +1432,7 @@ function setupCanvasInteractions() {
     (e) => {
       e.preventDefault();
       const zoomFactor = e.deltaY < 0 ? 1.09 : 0.91;
-      const newScale = Math.min(1.75, Math.max(0.32, state.scale * zoomFactor));
+      const newScale = Math.min(1.75, Math.max(0.20, state.scale * zoomFactor));
 
       const rect = viewport.getBoundingClientRect();
       const mouseX = e.clientX - rect.left;
@@ -1448,7 +1452,7 @@ function setupCanvasInteractions() {
     updateCanvasTransform(true);
   });
   document.getElementById("btn-zoom-out")?.addEventListener("click", () => {
-    state.scale = Math.max(0.32, state.scale * 0.85);
+    state.scale = Math.max(0.20, state.scale * 0.85);
     updateCanvasTransform(true);
   });
   document.getElementById("btn-zoom-fit")?.addEventListener("click", () => fitTreeToScreen(true));
@@ -1484,7 +1488,7 @@ function fitTreeToScreen(smooth = true) {
 
   const scaleX = (vw - 28) / treeW;
   const scaleY = (vh - 70) / treeH;
-  state.scale = Math.min(1.0, Math.max(0.34, Math.min(scaleX, scaleY)));
+  state.scale = Math.min(1.0, Math.max(0.20, Math.min(scaleX, scaleY)));
 
   state.panX = (vw - treeW * state.scale) / 2 - minX * state.scale;
   state.panY = 20 + (vh - 60 - treeH * state.scale) / 2 - minY * state.scale;
@@ -1518,22 +1522,33 @@ function renderMinimap() {
 
   const mapW = 148;
   const mapH = 82;
-  const worldW = Math.max(1650, ...state.members.map((m) => m.x + 300));
-  const worldH = Math.max(950, ...state.members.map((m) => m.y + 250));
+  const vpLeft = -state.panX / state.scale;
+  const vpTop = -state.panY / state.scale;
+  const vpRight = vpLeft + window.innerWidth / state.scale;
+  const vpBottom = vpTop + window.innerHeight / state.scale;
+
+  const xs = state.members.map((m) => m.x);
+  const ys = state.members.map((m) => m.y);
+  const worldMinX = Math.min(0, vpLeft, ...(xs.length ? xs.map((x) => x - 200) : [0]));
+  const worldMaxX = Math.max(1650, vpRight, ...(xs.length ? xs.map((x) => x + NODE_WIDTH + 200) : [1650]));
+  const worldMinY = Math.min(0, vpTop, ...(ys.length ? ys.map((y) => y - 160) : [0]));
+  const worldMaxY = Math.max(950, vpBottom, ...(ys.length ? ys.map((y) => y + NODE_HEIGHT + 180) : [950]));
+  const worldW = Math.max(1650, worldMaxX - worldMinX);
+  const worldH = Math.max(950, worldMaxY - worldMinY);
 
   dotsContainer.innerHTML = state.members
     .map((m) => {
-      const left = Math.round((m.x / worldW) * mapW);
-      const top = Math.round((m.y / worldH) * mapH);
+      const left = Math.round(((m.x - worldMinX) / worldW) * mapW);
+      const top = Math.round(((m.y - worldMinY) / worldH) * mapH);
       const color = m.id === state.selectedMemberId ? "#8c4f30" : "#62564c";
       return `<div class="minimap-dot" style="left:${left}px;top:${top}px;background:${color}"></div>`;
     })
     .join("");
 
-  const vx = Math.max(0, (-state.panX / state.scale / worldW) * mapW);
-  const vy = Math.max(0, (-state.panY / state.scale / worldH) * mapH);
-  const vw = Math.min(mapW, (window.innerWidth / state.scale / worldW) * mapW);
-  const vh = Math.min(mapH, (window.innerHeight / state.scale / worldH) * mapH);
+  const vx = Math.max(0, Math.min(mapW, ((vpLeft - worldMinX) / worldW) * mapW));
+  const vy = Math.max(0, Math.min(mapH, ((vpTop - worldMinY) / worldH) * mapH));
+  const vw = Math.max(8, Math.min(mapW - vx, ((vpRight - vpLeft) / worldW) * mapW));
+  const vh = Math.max(6, Math.min(mapH - vy, ((vpBottom - vpTop) / worldH) * mapH));
 
   rectEl.style.left = `${vx}px`;
   rectEl.style.top = `${vy}px`;
@@ -6607,7 +6622,11 @@ function setupMemberModal() {
         ? (words[0][0] + words[words.length - 1][0]).toUpperCase()
         : name.slice(0, 2).toUpperCase();
 
-    let x = existingMember ? existingMember.x : 650;
+    const defaultCenterX =
+      state.members.length > 0
+        ? Math.round(state.members.reduce((acc, m) => acc + (m.x || 0), 0) / state.members.length)
+        : 1400;
+    let x = existingMember ? existingMember.x : defaultCenterX;
     let y = existingMember ? existingMember.y : getIdealYForGeneration(generation);
 
     if (!isEdit) {
@@ -7028,6 +7047,486 @@ function openMemberModal(opts = {}) {
   if (opts.focusParents) {
     setTimeout(() => p1Select?.focus(), 60);
   }
+}
+
+function parseBulkCsvLine(line, delimiter) {
+  const cells = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      cells.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function parseBulkCsvClient(rawText) {
+  const headerTokens = new Set([
+    "nombre", "nombres", "name", "first", "firstname", "first_name",
+    "apellido", "apellidos", "lastname", "last", "last_name", "surname",
+    "nacimiento", "fecha", "fecha_nacimiento", "fechadenacimiento", "anio", "año", "year", "birth", "birthyear", "birthdate"
+  ]);
+  const rows = [];
+  const lines = String(rawText || "").split(/\r?\n/);
+  lines.forEach((rawLine, idx) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) return;
+    const tabCount = (trimmed.match(/\t/g) || []).length;
+    const semiCount = (trimmed.match(/;/g) || []).length;
+    const commaCount = (trimmed.match(/,/g) || []).length;
+    const delimiter = tabCount > 0 && tabCount >= semiCount && tabCount >= commaCount ? "\t" : semiCount > commaCount ? ";" : ",";
+    const cells = parseBulkCsvLine(trimmed, delimiter);
+    if (!cells.some(Boolean)) return;
+
+    if (rows.length === 0) {
+      const lowered = cells.filter(Boolean).map((c) => c.toLowerCase().replace(/\s+/g, "_"));
+      if (lowered.filter((tok) => headerTokens.has(tok)).length >= 2) return;
+      if (lowered.length === 1 && ["nombre", "nombres", "name"].includes(lowered[0])) return;
+    }
+
+    const firstName = cells[0] || "";
+    const lastName = cells[1] || "";
+    const birthDate = cells[2] || "";
+    const fullName = `${firstName} ${lastName}`.trim();
+    let error = "";
+    if (!fullName) {
+      error = "Falta el nombre";
+    } else if (birthDate && isFutureBirthDate(birthDate)) {
+      error = "Fecha de nacimiento futura";
+    }
+    rows.push({
+      lineNo: idx + 1,
+      firstName,
+      lastName,
+      name: fullName,
+      birthDate,
+      error
+    });
+  });
+  return rows;
+}
+
+function setupBulkImportModal() {
+  const modal = document.getElementById("modal-bulk-import");
+  const btnOpen = document.getElementById("btn-open-bulk-import");
+  const btnClose = document.getElementById("btn-close-bulk-import");
+  const btnCancel = document.getElementById("btn-cancel-bulk-import");
+  const form = document.getElementById("form-bulk-import");
+  const refSelect = document.getElementById("bulk-ref-member-select");
+  const relSelect = document.getElementById("bulk-relation-select");
+  const coParentWrap = document.getElementById("bulk-co-parent-wrap");
+  const coParentSelect = document.getElementById("bulk-co-parent-select");
+  const branchSelect = document.getElementById("bulk-branch-select");
+  const hintEl = document.getElementById("bulk-relation-hint");
+  const sheetBody = document.getElementById("bulk-sheet-body");
+  const summaryEl = document.getElementById("bulk-sheet-summary");
+  const btnAddRow = document.getElementById("btn-bulk-add-row");
+  const btnClearRows = document.getElementById("btn-bulk-clear-rows");
+  const csvFileBtn = document.getElementById("btn-load-bulk-csv-file");
+  const csvFileInput = document.getElementById("bulk-csv-file-input");
+  const submitBtn = document.getElementById("btn-submit-bulk-import");
+
+  if (!modal || !form || !refSelect || !relSelect || !sheetBody || !submitBtn) return;
+
+  const createSheetRow = (data = {}) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="bulk-col-idx"></td>
+      <td><input type="text" class="bulk-cell-input" data-field="firstName" placeholder="Ej: Juan" autocomplete="off" /></td>
+      <td><input type="text" class="bulk-cell-input" data-field="lastName" placeholder="Ej: Pérez" autocomplete="off" /></td>
+      <td><input type="text" class="bulk-cell-input" data-field="birthDate" placeholder="1985 o 15/03/1985" autocomplete="off" /></td>
+      <td class="bulk-col-act"><button type="button" class="bulk-row-del-btn" title="Eliminar fila" aria-label="Eliminar fila">✕</button></td>
+    `;
+    const firstInput = tr.querySelector('[data-field="firstName"]');
+    const lastInput = tr.querySelector('[data-field="lastName"]');
+    const birthInput = tr.querySelector('[data-field="birthDate"]');
+    if (firstInput && data.firstName) firstInput.value = data.firstName;
+    if (lastInput && data.lastName) lastInput.value = data.lastName;
+    if (birthInput && data.birthDate) birthInput.value = data.birthDate;
+    return tr;
+  };
+
+  const renumberSheetRows = () => {
+    Array.from(sheetBody.querySelectorAll("tr")).forEach((tr, idx) => {
+      const idxCell = tr.querySelector(".bulk-col-idx");
+      if (idxCell) idxCell.textContent = String(idx + 1);
+    });
+  };
+
+  const resetSheetRows = (initialCount = 3) => {
+    sheetBody.innerHTML = "";
+    for (let i = 0; i < initialCount; i++) {
+      sheetBody.appendChild(createSheetRow());
+    }
+    renumberSheetRows();
+  };
+
+  const isRowBlank = (tr) => {
+    const f = tr.querySelector('[data-field="firstName"]')?.value.trim() || "";
+    const l = tr.querySelector('[data-field="lastName"]')?.value.trim() || "";
+    const b = tr.querySelector('[data-field="birthDate"]')?.value.trim() || "";
+    return !f && !l && !b;
+  };
+
+  const collectSheetRows = () => {
+    const rows = [];
+    Array.from(sheetBody.querySelectorAll("tr")).forEach((tr, idx) => {
+      const firstName = tr.querySelector('[data-field="firstName"]')?.value.trim() || "";
+      const lastName = tr.querySelector('[data-field="lastName"]')?.value.trim() || "";
+      const birthDate = tr.querySelector('[data-field="birthDate"]')?.value.trim() || "";
+      if (!firstName && !lastName && !birthDate) {
+        tr.classList.remove("bulk-sheet-row-err");
+        tr.removeAttribute("title");
+        return;
+      }
+      const fullName = `${firstName} ${lastName}`.trim();
+      let error = "";
+      if (!fullName) {
+        error = "Falta el nombre";
+      } else if (birthDate && isFutureBirthDate(birthDate)) {
+        error = "Fecha de nacimiento futura";
+      }
+      tr.classList.toggle("bulk-sheet-row-err", Boolean(error));
+      if (error) {
+        tr.title = `Fila ${idx + 1}: ${error}`;
+      } else {
+        tr.removeAttribute("title");
+      }
+      rows.push({
+        lineNo: idx + 1,
+        firstName,
+        lastName,
+        name: fullName,
+        birthDate,
+        error
+      });
+    });
+    return rows;
+  };
+
+  const updateCoParentOptions = () => {
+    if (!coParentSelect || !coParentWrap) return;
+    const isChildren = relSelect.value === "children";
+    coParentWrap.classList.toggle("hidden", !isChildren);
+    if (!isChildren) return;
+
+    const refId = refSelect.value;
+    const refMember = state.members.find((m) => m.id === refId);
+    const partnerIds = new Set(refMember ? getMemberPartnerships(refMember).map((p) => p.partnerId) : []);
+    const currentPartner = refMember
+      ? getMemberPartnerships(refMember).find((p) => p.status === "current")?.partnerId || ""
+      : "";
+    const partners = state.members.filter((m) => m.id !== refId && partnerIds.has(m.id));
+    const others = state.members.filter((m) => m.id !== refId && !partnerIds.has(m.id));
+
+    let html = `<option value="">— Solo 1 progenitor —</option>`;
+    if (partners.length > 0) {
+      html += `<optgroup label="Parejas de ${escapeHTML(refMember?.name || "")}">` +
+        partners.map((m) => `<option value="${escapeHTML(m.id)}">${escapeHTML(m.name)} (${escapeHTML(m.role)})</option>`).join("") +
+        `</optgroup>`;
+    }
+    if (others.length > 0) {
+      html += `<optgroup label="Otros integrantes">` +
+        others.map((m) => `<option value="${escapeHTML(m.id)}">${escapeHTML(m.name)} (${escapeHTML(m.role)})</option>`).join("") +
+        `</optgroup>`;
+    }
+    coParentSelect.innerHTML = html;
+    coParentSelect.value = currentPartner || "";
+  };
+
+  const updateSheetState = () => {
+    const refMember = state.members.find((m) => m.id === refSelect.value);
+    const relation = relSelect.value;
+    const rows = collectSheetRows();
+
+    let levelWarning = "";
+    if (refMember && hintEl) {
+      const refGen = Number(refMember.generation ?? 1);
+      const targetGen = relation === "children" ? refGen + 1 : relation === "parents" ? refGen - 1 : refGen;
+      const targetLabel = getGenerationLabel(targetGen);
+      if (relation === "children") {
+        const coP = state.members.find((m) => m.id === coParentSelect?.value);
+        hintEl.textContent = coP
+          ? `Nivel destino: ${targetLabel} · Progenitores: ${refMember.name} y ${coP.name}`
+          : `Nivel destino: ${targetLabel} · Progenitor: ${refMember.name}`;
+      } else if (relation === "siblings") {
+        const parentCount = (refMember.parentIds || []).length;
+        hintEl.textContent = parentCount > 0
+          ? `Nivel destino: ${targetLabel} · Heredarán los ${parentCount} progenitor(es) y se vincularán como hermanos.`
+          : `Nivel destino: ${targetLabel} · Se vincularán como hermanos directos entre sí.`;
+      } else if (relation === "parents") {
+        const existingParents = (refMember.parentIds || []).length;
+        const remaining = Math.max(0, 2 - existingParents);
+        hintEl.textContent = `Nivel destino: ${targetLabel} · ${refMember.name} ya tiene ${existingParents}/2 padres (cupo restante: ${remaining}).`;
+        if (rows.length > remaining) {
+          levelWarning = `Solo podés agregar hasta ${remaining} padre(s)/madre(s) más para ${refMember.name}.`;
+        }
+      } else {
+        hintEl.textContent = `Nivel destino: ${targetLabel} · Se vincularán como parejas de ${refMember.name}.`;
+      }
+    }
+
+    const rowErrors = rows.filter((r) => r.error).length;
+    const tooMany = rows.length > 100;
+    const hasBlockingError = rowErrors > 0 || Boolean(levelWarning) || tooMany;
+
+    if (summaryEl) {
+      summaryEl.classList.remove("is-ok", "is-error");
+      if (rows.length === 0) {
+        summaryEl.textContent = levelWarning
+          ? `⚠️ ${levelWarning}`
+          : "Completá al menos una fila para cargar.";
+      } else if (levelWarning) {
+        summaryEl.classList.add("is-error");
+        summaryEl.textContent = `⚠️ ${levelWarning}`;
+      } else if (tooMany) {
+        summaryEl.classList.add("is-error");
+        summaryEl.textContent = `⚠️ Máximo 100 parientes por lote (detectados: ${rows.length}).`;
+      } else if (rowErrors > 0) {
+        summaryEl.classList.add("is-error");
+        summaryEl.textContent = `⚠️ ${rows.length} fila(s) cargada(s) · ${rowErrors} con error (revisá las filas resaltadas)`;
+      } else {
+        summaryEl.classList.add("is-ok");
+        summaryEl.textContent = `✅ ${rows.length} pariente${rows.length === 1 ? "" : "s"} listo${rows.length === 1 ? "" : "s"} para cargar`;
+      }
+    }
+
+    submitBtn.disabled = rows.length === 0 || hasBlockingError || !refMember;
+    submitBtn.textContent = rows.length === 0
+      ? "📥 Cargar parientes"
+      : hasBlockingError
+      ? "📥 Corregí los errores"
+      : `📥 Cargar ${rows.length} pariente${rows.length === 1 ? "" : "s"}`;
+  };
+
+  const fillRowsFromParsed = (parsedRows, startIdx = null) => {
+    if (!Array.isArray(parsedRows) || parsedRows.length === 0) return;
+    let existingRows = Array.from(sheetBody.querySelectorAll("tr"));
+    let targetIdx = startIdx;
+    if (targetIdx === null) {
+      const hasContent = existingRows.some((tr) => !isRowBlank(tr));
+      if (!hasContent) {
+        sheetBody.innerHTML = "";
+        existingRows = [];
+        targetIdx = 0;
+      } else {
+        let lastNonBlank = -1;
+        existingRows.forEach((tr, i) => {
+          if (!isRowBlank(tr)) lastNonBlank = i;
+        });
+        targetIdx = lastNonBlank + 1;
+      }
+    }
+
+    parsedRows.forEach((data, offset) => {
+      const idx = targetIdx + offset;
+      let tr = sheetBody.children[idx];
+      if (!tr) {
+        tr = createSheetRow(data);
+        sheetBody.appendChild(tr);
+      } else {
+        const f = tr.querySelector('[data-field="firstName"]');
+        const l = tr.querySelector('[data-field="lastName"]');
+        const b = tr.querySelector('[data-field="birthDate"]');
+        if (f) f.value = data.firstName || "";
+        if (l) l.value = data.lastName || "";
+        if (b) b.value = data.birthDate || "";
+      }
+    });
+    renumberSheetRows();
+    updateSheetState();
+  };
+
+  const openModal = () => {
+    if (!canCurrentUserEdit()) {
+      showToast("👁️ Solo el Propietario y los Co-editores pueden realizar cargas masivas.");
+      return;
+    }
+    if (state.members.length === 0) {
+      showToast("Agregá al menos un integrante antes de usar Carga masiva.");
+      return;
+    }
+    closeSidebarMenu();
+    const sortedMembers = [...state.members].sort((a, b) => Number(a.generation ?? 1) - Number(b.generation ?? 1));
+    refSelect.innerHTML = sortedMembers
+      .map(
+        (m) =>
+          `<option value="${escapeHTML(m.id)}">${escapeHTML(m.name)} (${escapeHTML(m.role)} · ${escapeHTML(getGenerationLabel(m.generation ?? 1))})</option>`
+      )
+      .join("");
+    if (state.selectedMemberId && state.members.some((m) => m.id === state.selectedMemberId)) {
+      refSelect.value = state.selectedMemberId;
+    }
+    branchSelect.value = "auto";
+    if (sheetBody.children.length === 0) {
+      resetSheetRows(3);
+    }
+    updateCoParentOptions();
+    updateSheetState();
+    modal.classList.remove("hidden");
+    setTimeout(() => sheetBody.querySelector('[data-field="firstName"]')?.focus(), 60);
+  };
+
+  const closeModal = () => modal.classList.add("hidden");
+
+  btnOpen?.addEventListener("click", openModal);
+  btnClose?.addEventListener("click", closeModal);
+  btnCancel?.addEventListener("click", closeModal);
+  refSelect.addEventListener("change", () => {
+    updateCoParentOptions();
+    updateSheetState();
+  });
+  relSelect.addEventListener("change", () => {
+    updateCoParentOptions();
+    updateSheetState();
+  });
+  coParentSelect?.addEventListener("change", updateSheetState);
+  branchSelect?.addEventListener("change", updateSheetState);
+
+  btnAddRow?.addEventListener("click", () => {
+    const newRow = createSheetRow();
+    sheetBody.appendChild(newRow);
+    renumberSheetRows();
+    updateSheetState();
+    newRow.querySelector('[data-field="firstName"]')?.focus();
+  });
+
+  btnClearRows?.addEventListener("click", () => {
+    resetSheetRows(3);
+    updateSheetState();
+    sheetBody.querySelector('[data-field="firstName"]')?.focus();
+  });
+
+  sheetBody.addEventListener("input", (e) => {
+    if (e.target.closest(".bulk-cell-input")) {
+      updateSheetState();
+    }
+  });
+
+  sheetBody.addEventListener("keydown", (e) => {
+    const input = e.target.closest(".bulk-cell-input");
+    if (!input) return;
+    const tr = input.closest("tr");
+    const field = input.dataset.field;
+    const rows = Array.from(sheetBody.querySelectorAll("tr"));
+    const rowIdx = rows.indexOf(tr);
+
+    if (e.key === "Enter") {
+      e.preventDefault();
+      let nextTr = rows[rowIdx + 1];
+      if (!nextTr) {
+        nextTr = createSheetRow();
+        sheetBody.appendChild(nextTr);
+        renumberSheetRows();
+      }
+      nextTr.querySelector(`[data-field="${field}"]`)?.focus();
+    } else if (e.key === "Tab" && !e.shiftKey && field === "birthDate" && rowIdx === rows.length - 1) {
+      const newRow = createSheetRow();
+      sheetBody.appendChild(newRow);
+      renumberSheetRows();
+    }
+  });
+
+  sheetBody.addEventListener("paste", (e) => {
+    const input = e.target.closest(".bulk-cell-input");
+    if (!input) return;
+    const text = e.clipboardData?.getData("text/plain") || "";
+    if (!text || (!text.includes("\n") && !text.includes("\t") && !text.includes(",") && !text.includes(";"))) {
+      return;
+    }
+    const parsed = parseBulkCsvClient(text);
+    if (parsed.length === 0) return;
+    e.preventDefault();
+    const tr = input.closest("tr");
+    const rows = Array.from(sheetBody.querySelectorAll("tr"));
+    const startIdx = Math.max(0, rows.indexOf(tr));
+    fillRowsFromParsed(parsed, startIdx);
+    showToast(`📋 Se pegaron ${parsed.length} fila(s) en la tabla.`);
+  });
+
+  sheetBody.addEventListener("click", (e) => {
+    const delBtn = e.target.closest(".bulk-row-del-btn");
+    if (!delBtn) return;
+    const tr = delBtn.closest("tr");
+    if (!tr) return;
+    if (sheetBody.children.length > 1) {
+      tr.remove();
+      renumberSheetRows();
+    } else {
+      tr.querySelectorAll(".bulk-cell-input").forEach((inp) => {
+        inp.value = "";
+      });
+    }
+    updateSheetState();
+  });
+
+  csvFileBtn?.addEventListener("click", () => csvFileInput?.click());
+  csvFileInput?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseBulkCsvClient(text);
+      if (parsed.length === 0) {
+        showToast("El archivo no contiene filas válidas.");
+        return;
+      }
+      fillRowsFromParsed(parsed, null);
+      showToast(`📄 ${parsed.length} fila(s) importadas desde ${file.name}.`);
+    } catch {
+      showToast("No se pudo leer el archivo CSV.");
+    } finally {
+      csvFileInput.value = "";
+    }
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!canCurrentUserEdit()) return;
+    const rows = collectSheetRows();
+    if (rows.length === 0 || rows.some((r) => r.error)) {
+      updateSheetState();
+      return;
+    }
+    submitBtn.disabled = true;
+    const payload = {
+      referenceMemberId: refSelect.value,
+      relation: relSelect.value,
+      coParentId: relSelect.value === "children" ? coParentSelect?.value || "" : "",
+      branch: branchSelect?.value || "auto",
+      entries: rows.map((r) => ({
+        firstName: r.firstName,
+        lastName: r.lastName,
+        birthDate: r.birthDate
+      }))
+    };
+    const json = await apiPost("/api/family/bulk-members", payload);
+    if (!json.ok) {
+      submitBtn.disabled = false;
+      updateSheetState();
+      return;
+    }
+    if (json.members) state.members = json.members;
+    if (json.historyLog) state.historyLog = json.historyLog;
+    resetSheetRows(3);
+    closeModal();
+    renderAll();
+    fitTreeToScreen(true);
+    showToast(`📥 Se cargaron ${json.count || rows.length} parientes correctamente.`);
+  });
 }
 
 function showToast(msg) {

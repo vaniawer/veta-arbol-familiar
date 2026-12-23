@@ -7,7 +7,7 @@ Aplicación web local y PWA instalable para explorar, preservar y editar de form
 ## ✨ Características Principales
 
 ### 🗺️ Visualización y Navegación
-- **Múltiples vistas:** Lienzo genealógico infinito con curvas Bézier y auto-ordenado, vista **Foco en Familiar** (optimizada para pantallas chicas), vista **Lista** y **Línea de Tiempo** cronológica.
+- **Múltiples vistas:** Lienzo genealógico amplio (`6000 × 3200`, arrastre libre incluso hacia la izquierda en `x` negativo, zoom mínimo `20%`) con curvas Bézier, bandas de generación y minimapa dinámicos, y **auto-ordenado direccional por rama** (hermanos paternos a la izquierda, pareja puente al centro, hermanos maternos a la derecha, con margen izquierdo amplio); además de vista **Foco en Familiar** (optimizada para pantallas chicas), vista **Lista** y **Línea de Tiempo** cronológica.
 - **N-nupcias y vínculos complejos:** Soporte para múltiples parejas/matrimonios con símbolos distintivos (`♡ / ♥ / †`) y relaciones familiares extendidas.
 - **Edad dinámica automática:** Calcula y muestra la edad actual o la edad de fallecimiento (`84 años` / `† 81 años`) en tarjetas, foco, lista y ficha de perfil.
 - **Interfaz responsiva y PWA offline:** Menú lateral colapsable (con nombre de la familia, contador de integrantes y rol), panel deslizable de vistas exclusivo en móvil, favicon SVG y título dinámico en la pestaña del navegador (`🌳 Familia ...`) y URL sincronizada (`?tree=<id>`).
@@ -29,6 +29,13 @@ Aplicación web local y PWA instalable para explorar, preservar y editar de form
   - El **Propietario** puede usar su propia `GEMINI_API_KEY` (configurada en `.env`, nunca expuesta al navegador).
   - Los **Co-editores** nunca consumen la cuota del Propietario sin permiso: pueden ingresar su propia clave temporal (**BYOK efímero** vía header `X-User-Gemini-Key`, nunca guardada en disco) o enviar una **solicitud de transcripción en la nube** que el Propietario aprueba con un clic.
 
+### 🧰 Herramientas: Carga Masiva de Parientes (Hoja de Cálculo / CSV)
+Disponible exclusivamente para **Propietario** y **Co-editores** desde **Menú lateral → `🧰 Herramientas` → `📥 Carga masiva`** (ubicado debajo de *Administración y Seguridad* y por encima de *Proyecto y Contacto*):
+- **Mismo nivel genealógico por lote:** está pensada para cargar rápidamente varios parientes de un **único nivel** a la vez (por ejemplo, todos hermanos o todos hijos de una misma persona/pareja). No se usa para cargar múltiples niveles en una misma operación.
+- **Configuración de vínculo:** se elige el **pariente de referencia**, el **parentesco** (`Hijos/as`, `Hermanos/as`, `Padres/Madres` con tope de 2 en total, o `Parejas`), el **segundo progenitor opcional** (al agregar hijos) y la **rama familiar** (herencia automática o explícita).
+- **Tabla estilo hoja de cálculo:** columnas `Nombre`, `Apellido` y `Nacimiento` (opcional, ej. `1985` o `15/03/1985`). Permite escribir fila por fila usando **`Tab`** o **`Enter`** (agrega filas automáticamente al llegar al final), **pegar celdas directamente desde Excel / Google Sheets / CSV** (detecta tabulación, coma o punto y coma) o **importar un archivo `.csv`/`.txt`/`.tsv`**.
+- **Validación atómica y edición posterior:** valida todas las filas en vivo y en el servidor (`POST /api/family/bulk-members`, máx. 100 por lote); si alguna fila tiene error (nombre faltante, fecha futura o cupo de padres excedido), no se guarda ningún registro parcial. El resto de los datos (fotos, biografía, ocupación, lugar de origen, etc.) se completa luego gráficamente en cada tarjeta.
+
 ### 🔐 Roles, Colaboración y Seguridad
 - **Control de acceso por rol:** **Propietario** (edición directa, aprobaciones, códigos de acceso, motor OCR en la nube), **Co-editor** (propone cambios, cargas, borrados y OCR sujetos a aprobación) y **Lector** (acceso vía cuenta o Código/PIN familiar).
 - **Comentarios familiares y flujo de aprobaciones:** Panel unificado para revisar y aprobar/rechazar ediciones, eliminaciones y transcripciones pendientes.
@@ -37,15 +44,15 @@ Aplicación web local y PWA instalable para explorar, preservar y editar de form
 
 ## 📂 Estructura del Proyecto
 
-- [`server.py`](server.py): Servidor Python (`ThreadingHTTPServer`) con API REST completa (`/api/family`, `/api/trees`, `/api/ocr`, `/api/family/upload`, `/api/family/delete-media`, `/api/family/request-cloud-ocr`, `/api/family/resolve-approval`, `/api/family/link-tree`, `/api/family/member`, `/api/family/comments`, `/api/family/access-codes`, etc.), soporte Wi-Fi / Tailscale y lector `.env`.
+- [`server.py`](server.py): Servidor Python (`ThreadingHTTPServer`) con API REST completa (`/api/family`, `/api/trees`, `/api/ocr`, `/api/family/upload`, `/api/family/delete-media`, `/api/family/request-cloud-ocr`, `/api/family/resolve-approval`, `/api/family/link-tree`, `/api/family/member`, `/api/family/bulk-members`, `/api/family/comments`, `/api/family/access-codes`, etc.), soporte Wi-Fi / Tailscale y lector `.env`.
 - [`data/familia.json`](data/familia.json): Semilla inicial del árbol de ejemplo (*Familia Álvarez – Conti*). El estado editable en ejecución (`data/familia_estado.json`, `data/trees_index.json`, `data/tree_*.json`) y los archivos subidos (`public/uploads/`) se excluyen de Git mediante [`.gitignore`](.gitignore).
-- [`public/index.html`](public/index.html): Interfaz responsiva (escritorio, Android e iOS), modales de edición, carga multimedia, creación/vinculación de árboles, recortador de retrato y revisión OCR.
+- [`public/index.html`](public/index.html): Interfaz responsiva (escritorio, Android e iOS), modales de edición, **carga masiva en tabla/CSV**, carga multimedia, creación/vinculación de árboles, recortador de retrato y revisión OCR.
 - [`public/styles.css`](public/styles.css): Estilos editoriales, áreas seguras (`safe-area-inset`), hojas de papel antiguo y visor con zoom real.
 - [`public/app.js`](public/app.js): Motor del lienzo infinito, curvas Bézier, vistas Foco/Lista/Línea de tiempo, multi-árbol, grabador de audio, gestión de OCR local/nube y PWA.
 - [`public/sw.js`](public/sw.js): Service Worker para funcionamiento offline y actualización de caché.
 - [`.env.example`](.env.example): Plantilla de variables de entorno para `GEMINI_API_KEY` y `OLLAMA_MODEL`.
 - [`test_server.py`](test_server.py): Suite de pruebas unitarias de integridad, seguridad, OCR, multi-árbol y endpoints.
-- [`PENDIENTES.md`](PENDIENTES.md): Historial completo de mejoras resueltas (1 al 20) y próximos pendientes (como vencimiento temporal de códigos PIN).
+- [`PENDIENTES.md`](PENDIENTES.md): Historial completo de mejoras resueltas (1 al 53).
 - [`PLAN_DESPLIEGUE_GOOGLE.md`](PLAN_DESPLIEGUE_GOOGLE.md): Guía arquitectónica para desplegar gratis en el ecosistema Google (Firebase Hosting `*.web.app` + Cloud Run + Google Drive 5 TB / Google AI Pro + Google Sign-In real).
 
 ---

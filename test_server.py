@@ -2713,6 +2713,206 @@ class FamilyTreeServerTests(unittest.TestCase):
                     httpd.shutdown()
                     httpd.server_close()
 
+    def test_tidy_layout_wide_paternal_maternal_siblings_and_left_margin(self):
+        """Ordenamiento amplio: 5 hermanos paternos < padre < madre < 4 hermanos maternos, sin solapes y margen izq >= 1200."""
+        members = [
+            {"id": "abuelo-pat", "name": "Abuelo Pat", "generation": 1, "branch": "paterna", "x": 100, "y": 110, "spouseId": "abuela-pat", "parentIds": []},
+            {"id": "abuela-pat", "name": "Abuela Pat", "generation": 1, "branch": "paterna", "x": 395, "y": 110, "spouseId": "abuelo-pat", "parentIds": []},
+            {"id": "abuelo-mat", "name": "Abuelo Mat", "generation": 1, "branch": "materna", "x": 800, "y": 110, "spouseId": "abuela-mat", "parentIds": []},
+            {"id": "abuela-mat", "name": "Abuela Mat", "generation": 1, "branch": "materna", "x": 1095, "y": 110, "spouseId": "abuelo-mat", "parentIds": []},
+            {"id": "padre", "name": "Padre", "generation": 2, "branch": "paterna", "birthYear": "1960", "x": 300, "y": 380, "spouseId": "madre", "parentIds": ["abuelo-pat", "abuela-pat"]},
+            {"id": "madre", "name": "Madre", "generation": 2, "branch": "materna", "birthYear": "1962", "x": 595, "y": 380, "spouseId": "padre", "parentIds": ["abuelo-mat", "abuela-mat"]},
+        ]
+        # 5 hermanos paternos desordenados a la DERECHA inicialmente
+        pat_sibs = []
+        for i in range(5):
+            sid = f"tio-pat-{i}"
+            pat_sibs.append(sid)
+            members.append({
+                "id": sid, "name": f"Tio Pat {i}", "generation": 2, "branch": "paterna",
+                "birthYear": str(1955 + i), "x": 1400 + i * 100, "y": 380,
+                "parentIds": ["abuelo-pat", "abuela-pat"],
+            })
+        # 4 hermanos maternos desordenados a la IZQUIERDA inicialmente
+        mat_sibs = []
+        for i in range(4):
+            sid = f"tio-mat-{i}"
+            mat_sibs.append(sid)
+            members.append({
+                "id": sid, "name": f"Tio Mat {i}", "generation": 2, "branch": "materna",
+                "birthYear": str(1963 + i), "x": 50 + i * 30, "y": 380,
+                "parentIds": ["abuelo-mat", "abuela-mat"],
+            })
+        # Hijos de padre y madre
+        members.append({"id": "hijo-a", "name": "Hijo A", "generation": 3, "branch": "ambas", "birthYear": "1990", "x": 100, "y": 650, "parentIds": ["padre", "madre"]})
+        members.append({"id": "hijo-b", "name": "Hijo B", "generation": 3, "branch": "ambas", "birthYear": "1993", "x": 900, "y": 650, "parentIds": ["padre", "madre"]})
+
+        server.tidy_family_layout(members)
+        by_id = {m["id"]: m for m in members}
+
+        # Todos los hermanos paternos estrictamente a la izquierda del padre
+        for sid in pat_sibs:
+            self.assertLess(by_id[sid]["x"], by_id["padre"]["x"])
+        # Padre a la izquierda de madre a distancia exacta de pareja (295)
+        self.assertEqual(by_id["madre"]["x"] - by_id["padre"]["x"], 295)
+        # Todos los hermanos maternos estrictamente a la derecha de la madre
+        for sid in mat_sibs:
+            self.assertGreater(by_id[sid]["x"], by_id["madre"]["x"])
+        # Hijos centrados bajo la pareja puente
+        expected_mid = (by_id["padre"]["x"] + by_id["madre"]["x"]) / 2
+        self.assertAlmostEqual((by_id["hijo-a"]["x"] + by_id["hijo-b"]["x"]) / 2, expected_mid, delta=5)
+        # Sin solapes en cada generación
+        for g in (1, 2, 3):
+            xs = sorted(m["x"] for m in members if m["generation"] == g)
+            for idx in range(len(xs) - 1):
+                self.assertGreaterEqual(xs[idx + 1] - xs[idx], 295)
+        # Margen izquierdo amplio
+        self.assertGreaterEqual(min(m["x"] for m in members), 1200)
+
+        # Caso sin padres: hermano paterno con x < padre.x conserva tio-pat < padre < madre
+        unparented = [
+            {"id": "tio-pat", "name": "Tio Pat", "generation": 1, "branch": "paterna", "x": 10, "y": 110, "siblingIds": ["padre"], "parentIds": []},
+            {"id": "padre", "name": "Padre", "generation": 1, "branch": "paterna", "x": 400, "y": 110, "spouseId": "madre", "siblingIds": ["tio-pat"], "parentIds": []},
+            {"id": "madre", "name": "Madre", "generation": 1, "branch": "materna", "x": 695, "y": 110, "spouseId": "padre", "parentIds": []},
+        ]
+        server.tidy_family_layout(unparented)
+        uby = {m["id"]: m for m in unparented}
+        self.assertLess(uby["tio-pat"]["x"], uby["padre"]["x"])
+        self.assertLess(uby["padre"]["x"], uby["madre"]["x"])
+
+    def test_bulk_members_import_endpoint(self):
+        """Carga masiva CSV/JSON: children, siblings, límite de 2 padres, 403 lector y atomicidad ante fecha futura."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            tmp_state = tmp_path / "familia_estado.json"
+            with mock.patch.object(server, "STATE_FILE", tmp_state), mock.patch.object(
+                server, "UPLOADS_DIR", tmp_path / "uploads"
+            ):
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FamilyTreeHandler)
+                port = httpd.server_address[1]
+                th = threading.Thread(target=httpd.serve_forever, daemon=True)
+                th.start()
+                base_url = f"http://127.0.0.1:{port}"
+                owner_ck = _auth_cookie("martin.alvarez@gmail.com")
+                reader_ck = _auth_cookie("laura.alvarez@gmail.com")
+                pin_ck = _auth_cookie("codigo:FAM-DEMO-2026")
+
+                def post_json(path, payload, cookie_hdr=""):
+                    headers = {"Content-Type": "application/json"}
+                    if cookie_hdr:
+                        headers["Cookie"] = cookie_hdr
+                    req = urllib.request.Request(
+                        f"{base_url}{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=headers,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                try:
+                    # 1. Bloqueo 403 para Lector y PIN
+                    for ck in (reader_ck, pin_ck):
+                        with self.assertRaises(urllib.error.HTTPError) as ctx:
+                            post_json(
+                                "/api/family/bulk-members",
+                                {"referenceMemberId": "padre", "relation": "children", "csvText": "Ana,Test,1999"},
+                                cookie_hdr=ck,
+                            )
+                        self.assertEqual(ctx.exception.code, 403)
+
+                    # 2. Carga masiva de hijos usando csvText con encabezado, ';' y comillas
+                    res_ch = post_json(
+                        "/api/family/bulk-members",
+                        {
+                            "referenceMemberId": "padre",
+                            "relation": "children",
+                            "coParentId": "madre",
+                            "csvText": 'Nombre;Apellido;Nacimiento\n"Juan, Jr.";Álvarez;1996\nLucía;Álvarez;1998\n',
+                        },
+                        cookie_hdr=owner_ck,
+                    )
+                    self.assertTrue(res_ch["ok"])
+                    self.assertEqual(res_ch["count"], 2)
+                    by_id = {m["id"]: m for m in res_ch["members"]}
+                    for cid in res_ch["createdIds"]:
+                        self.assertEqual(set(by_id[cid]["parentIds"]), {"padre", "madre"})
+                        self.assertEqual(by_id[cid]["generation"], 3)
+                        self.assertEqual(by_id[cid]["branch"], "ambas")
+                    self.assertEqual(by_id[res_ch["createdIds"][0]]["name"], "Juan, Jr. Álvarez")
+
+                    # 3. Carga masiva de hermanos paternos: heredan padres, se vinculan mutuamente y quedan a la izquierda
+                    padre_x_before = by_id["padre"]["x"]
+                    res_sib = post_json(
+                        "/api/family/bulk-members",
+                        {
+                            "referenceMemberId": "padre",
+                            "relation": "siblings",
+                            "entries": [
+                                {"firstName": "Raúl", "lastName": "Álvarez", "birthDate": "1964"},
+                                {"firstName": "Elena", "lastName": "Álvarez", "birthDate": "1966"},
+                            ],
+                        },
+                        cookie_hdr=owner_ck,
+                    )
+                    self.assertTrue(res_sib["ok"])
+                    sby = {m["id"]: m for m in res_sib["members"]}
+                    s1, s2 = res_sib["createdIds"]
+                    self.assertEqual(set(sby[s1]["parentIds"]), {"abuelo-pat", "abuela-pat"})
+                    self.assertIn(s1, sby["padre"]["siblingIds"])
+                    self.assertIn(s2, sby["padre"]["siblingIds"])
+                    self.assertIn(s2, sby[s1]["siblingIds"])
+                    self.assertLess(sby[s1]["x"], padre_x_before)
+                    self.assertLess(sby[s2]["x"], padre_x_before)
+
+                    # 4. Atomicidad ante fecha futura (no debe agregar ninguno del lote)
+                    count_before = len(res_sib["members"])
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_fut:
+                        post_json(
+                            "/api/family/bulk-members",
+                            {
+                                "referenceMemberId": "padre",
+                                "relation": "children",
+                                "entries": [
+                                    {"firstName": "Valido", "lastName": "Álvarez", "birthDate": "1999"},
+                                    {"firstName": "Futuro", "lastName": "Álvarez", "birthDate": "2099"},
+                                ],
+                            },
+                            cookie_hdr=owner_ck,
+                        )
+                    self.assertEqual(ctx_fut.exception.code, 400)
+                    data_after_err = server.load_family_data()
+                    self.assertEqual(len(data_after_err["members"]), count_before)
+
+                    # 5. Límite estricto de 2 padres en bulk parents
+                    res_p = post_json(
+                        "/api/family/bulk-members",
+                        {
+                            "referenceMemberId": "abuelo-pat",
+                            "relation": "parents",
+                            "entries": [
+                                {"firstName": "Bisabuelo", "lastName": "Uno", "birthDate": "1905"},
+                                {"firstName": "Bisabuela", "lastName": "Dos", "birthDate": "1908"},
+                            ],
+                        },
+                        cookie_hdr=owner_ck,
+                    )
+                    self.assertTrue(res_p["ok"])
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_p3:
+                        post_json(
+                            "/api/family/bulk-members",
+                            {
+                                "referenceMemberId": "abuelo-pat",
+                                "relation": "parents",
+                                "entries": [{"firstName": "Tercero", "lastName": "Inválido", "birthDate": "1909"}],
+                            },
+                            cookie_hdr=owner_ck,
+                        )
+                    self.assertEqual(ctx_p3.exception.code, 400)
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
