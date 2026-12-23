@@ -113,9 +113,9 @@ class FamilyTreeServerTests(unittest.TestCase):
         self.assertEqual(by_id["tio-mat"]["x"] - by_id["ex-tio-mat"]["x"], 295)
         self.assertEqual(by_id["pareja-tio-mat-2"]["x"] - by_id["tio-mat"]["x"], 295)
 
-        # Sofía (hija de Valeria y Jorge) queda centrada bajo el punto medio de ambos
-        expected_mid = round((by_id["ex-tio-mat"]["x"] + by_id["tio-mat"]["x"]) / 2)
-        self.assertEqual(by_id["primo-2"]["x"], expected_mid)
+        # Hijos de familias descentradas alinean el 1er hijo bajo el padre/madre más cercano al centro
+        self.assertEqual(by_id["primo-2"]["x"], by_id["ex-tio-mat"]["x"])
+        self.assertEqual(by_id["primo-1"]["x"], by_id["tia-pat"]["x"])
 
     def test_atomic_save_and_corrupt_state_recovery(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2753,8 +2753,8 @@ class FamilyTreeServerTests(unittest.TestCase):
         # Todos los hermanos paternos estrictamente a la izquierda del padre
         for sid in pat_sibs:
             self.assertLess(by_id[sid]["x"], by_id["padre"]["x"])
-        # Padre a la izquierda de madre a distancia exacta de pareja (295)
-        self.assertEqual(by_id["madre"]["x"] - by_id["padre"]["x"], 295)
+        # Padre a la izquierda de madre a distancia dinámica de pareja (2 hijos -> 295 + 28 = 323)
+        self.assertEqual(by_id["madre"]["x"] - by_id["padre"]["x"], 323)
         # Todos los hermanos maternos estrictamente a la derecha de la madre
         for sid in mat_sibs:
             self.assertGreater(by_id[sid]["x"], by_id["madre"]["x"])
@@ -2779,6 +2779,66 @@ class FamilyTreeServerTests(unittest.TestCase):
         uby = {m["id"]: m for m in unparented}
         self.assertLess(uby["tio-pat"]["x"], uby["padre"]["x"])
         self.assertLess(uby["padre"]["x"], uby["madre"]["x"])
+
+    def test_tidy_layout_aligns_first_child_with_inner_parent_and_stacks_outward(self):
+        """Referencia antes/después: 1er hijo alineado bajo padre/madre más cercano al centro y demás hacia afuera."""
+        members = [
+            {"id": "rogelio", "name": "Rogelio", "generation": 1, "branch": "paterna", "x": 100, "y": 110, "siblingIds": ["delma", "walter"], "parentIds": []},
+            {"id": "delma", "name": "Delma", "generation": 1, "branch": "paterna", "x": 395, "y": 110, "siblingIds": ["rogelio", "walter"], "parentIds": []},
+            {"id": "walter", "name": "Walter", "generation": 1, "branch": "paterna", "x": 690, "y": 110, "spouseId": "silvia", "siblingIds": ["rogelio", "delma"], "parentIds": []},
+            {"id": "silvia", "name": "Silvia", "generation": 1, "branch": "materna", "x": 985, "y": 110, "spouseId": "walter", "siblingIds": ["jose"], "parentIds": []},
+            {"id": "jose", "name": "José", "generation": 1, "branch": "materna", "x": 1280, "y": 110, "siblingIds": ["silvia"], "parentIds": []},
+            {"id": "natalia", "name": "Natalia", "generation": 2, "branch": "ninguna", "x": 300, "y": 380, "spouseId": "ivan", "parentIds": []},
+            {"id": "ivan", "name": "Iván", "generation": 2, "branch": "ambas", "birthYear": "1988", "x": 595, "y": 380, "spouseId": "natalia", "parentIds": ["walter", "silvia"]},
+            {"id": "erica", "name": "Erica", "generation": 2, "branch": "ambas", "birthYear": "1991", "x": 950, "y": 380, "parentIds": ["walter", "silvia"]},
+        ]
+        # 3 hijos de Natalia ♥ Iván (familia izquierda)
+        for i, yr in enumerate(("2015", "2017", "2019"), start=1):
+            members.append({
+                "id": f"n{i}", "name": f"Hijo Iván {i}", "generation": 3, "branch": "ambas",
+                "birthYear": yr, "x": 100 * i, "y": 650, "parentIds": ["natalia", "ivan"],
+            })
+        # 6 hijos de Erica (familia derecha)
+        for i, yr in enumerate(("2014", "2016", "2018", "2020", "2021", "2024"), start=1):
+            members.append({
+                "id": f"e{i}", "name": f"Hijo Erica {i}", "generation": 3, "branch": "ambas",
+                "birthYear": yr, "x": 200 * i, "y": 650, "parentIds": ["erica"],
+            })
+
+        server.tidy_family_layout(members)
+        by_id = {m["id"]: m for m in members}
+
+        # Erica a la derecha: e1 alineado bajo Erica y e2..e6 acumulados hacia la derecha
+        self.assertEqual(by_id["e1"]["x"], by_id["erica"]["x"])
+        for i in range(1, 6):
+            self.assertLess(by_id[f"e{i}"]["x"], by_id[f"e{i + 1}"]["x"])
+
+        # Natalia ♥ Iván a la izquierda: n1 alineado bajo Iván (más cercano al centro) y n2..n3 hacia la izquierda
+        self.assertEqual(by_id["n1"]["x"], by_id["ivan"]["x"])
+        self.assertLess(by_id["n3"]["x"], by_id["n2"]["x"])
+        self.assertLess(by_id["n2"]["x"], by_id["n1"]["x"])
+
+        # Separación dinámica entre padres según cantidad de hijos en común
+        self.assertEqual(by_id["silvia"]["x"] - by_id["walter"]["x"], 323)   # 2 hijos
+        self.assertEqual(by_id["ivan"]["x"] - by_id["natalia"]["x"], 351)    # 3 hijos
+
+        # Tope de separación (+140 px -> 435 px) para parejas con 6+ hijos
+        big_family = [
+            {"id": "p1", "name": "P1", "generation": 1, "branch": "paterna", "x": 100, "y": 110, "spouseId": "p2", "parentIds": []},
+            {"id": "p2", "name": "P2", "generation": 1, "branch": "materna", "x": 395, "y": 110, "spouseId": "p1", "parentIds": []},
+        ]
+        for idx in range(7):
+            big_family.append({"id": f"c{idx}", "name": f"C{idx}", "generation": 2, "branch": "ambas", "x": 0, "y": 380, "parentIds": ["p1", "p2"]})
+        server.tidy_family_layout(big_family)
+        bby = {m["id"]: m for m in big_family}
+        self.assertEqual(bby["p2"]["x"] - bby["p1"]["x"], 435)
+
+        # Sin solapes en cada nivel y margen izquierdo amplio
+        for g in (1, 2, 3):
+            xs = sorted(m["x"] for m in members if m["generation"] == g)
+            for idx in range(len(xs) - 1):
+                self.assertGreaterEqual(xs[idx + 1] - xs[idx], 295)
+        self.assertGreaterEqual(min(m["x"] for m in members), 1200)
 
     def test_bulk_members_import_endpoint(self):
         """Carga masiva CSV/JSON: children, siblings, límite de 2 padres, 403 lector y atomicidad ante fecha futura."""

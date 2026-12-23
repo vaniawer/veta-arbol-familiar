@@ -517,3 +517,11 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 - **Descripción:** Incorporar el apartado **`🧰 Herramientas`** con **`📥 Carga masiva`** en el menú lateral (debajo de *Administración y Seguridad* y por encima de *Proyecto y Contacto*, visible solo para Propietario y Co-editores). Incluye aviso explícito de que todos los ingresos del lote deben pertenecer a un mismo nivel genealógico, selectores de pariente de referencia, parentesco (`Hijos/as`, `Hermanos/as`, `Padres/Madres`, `Parejas`), segundo progenitor opcional y rama, tabla editable estilo hoja de cálculo (`Nombre`, `Apellido`, `Nacimiento`) con navegación por `Tab`/`Enter`, pegado directo desde Excel/Google Sheets/CSV, importación de `.csv`, validación en vivo y endpoint atómico `POST /api/family/bulk-members` (máx. 100 por lote).
 - **Archivos involucrados:**
   - `server.py` (`parse_bulk_members_csv()`, `_post_bulk_members()`), `public/index.html`, `public/styles.css`, `public/app.js` (`parseBulkCsvClient()`, `setupBulkImportModal()`, `updateRoleUI()`), `public/sw.js` (`v25`), `test_server.py`
+
+---
+
+## 54. Alineación del primer hijo con el progenitor más cercano al centro y separación dinámica entre padres
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** En el ordenamiento automático (`tidy_family_layout()`) y la carga masiva de hijos (`_post_bulk_members()`), las familias descentradas respecto del eje central alinean su **1er hijo** en vertical exacta bajo el progenitor más cercano al centro (`max(parent_xs)` a la izquierda, `min(parent_xs)` a la derecha) y acumulan el resto de los hijos hacia afuera (izquierda o derecha según corresponda), manteniendo centrados los hijos de la pareja central. Además, las parejas vinculadas se separan dinámicamente según la cantidad de hijos en común (`295 px` con 0–1 hijo, `+28 px` por hijo adicional hasta un tope de `435 px` con 6+ hijos) para dejar más visible el inicio de las líneas de descendencia.
+- **Archivos involucrados:**
+  - `server.py` (`tidy_family_layout()`, `_partner_step()`, `_resolve_row_overlaps()`, `_post_bulk_members()`), `test_server.py`, `README.md`

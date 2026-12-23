@@ -1529,8 +1529,8 @@ def tidy_family_layout(members):
                 seq.append(sp)
         return seq
 
-    def _resolve_row_overlaps(row_blocks):
-        """Evita solapamientos entre bloques empujando rama paterna a la izquierda y materna a la derecha."""
+    def _resolve_row_overlaps(row_blocks, min_gap=GAP_GROUP):
+        """Evita solapamientos entre bloques empujando el lado izquierdo/paterno hacia la izquierda y el derecho/materno hacia la derecha."""
         if len(row_blocks) <= 1:
             return
         for i in range(len(row_blocks) - 1):
@@ -1538,17 +1538,25 @@ def tidy_family_layout(members):
             b_right = row_blocks[i + 1]
             left_max = b_left["origin"] + b_left["span"]
             right_min = b_right["origin"]
-            min_allowed = left_max + GAP_GROUP
+            min_allowed = left_max + min_gap
             if right_min < min_allowed:
                 overlap = min_allowed - right_min
-                if b_left["branch"] == "paterna" and b_right["branch"] in ("ambas", "materna", "bridge"):
+                left_pushes_out = (
+                    b_left.get("side") == "left"
+                    or (b_left.get("side") is None and b_left["branch"] == "paterna")
+                )
+                right_stays_or_is_right = (
+                    b_right.get("side") in ("right", "center")
+                    or b_right["branch"] in ("ambas", "materna", "bridge")
+                )
+                if left_pushes_out and right_stays_or_is_right:
                     b_left["origin"] -= overlap
                     for j in range(i - 1, -1, -1):
                         prev_b = row_blocks[j]
                         next_b = row_blocks[j + 1]
                         prev_max = prev_b["origin"] + prev_b["span"]
-                        if next_b["origin"] < prev_max + GAP_GROUP:
-                            prev_b["origin"] -= (prev_max + GAP_GROUP) - next_b["origin"]
+                        if next_b["origin"] < prev_max + min_gap:
+                            prev_b["origin"] -= (prev_max + min_gap) - next_b["origin"]
                 else:
                     b_right["origin"] += overlap
 
@@ -1558,13 +1566,26 @@ def tidy_family_layout(members):
                 member_item["x"] = round(blk["origin"] + rel_x)
                 member_item["y"] = row_y
 
-    def _build_block(seq, branch_tag, pids=(), bridge_indices=None):
+    def _partner_step(m1, m2):
+        if not are_partners_linked(m1, m2):
+            return STEP_SIBLING
+        pair_ids = {m1["id"], m2["id"]}
+        shared_children = sum(
+            1 for c in members
+            if pair_ids.issubset(set(c.get("parentIds") or []))
+        )
+        if shared_children <= 1:
+            return STEP_PARTNER
+        extra = min(140, (shared_children - 1) * 28)
+        return STEP_PARTNER + extra
+
+    def _build_block(seq, branch_tag, pids=(), bridge_indices=None, side=None, anchor_idx=0):
         offsets = []
         cur = 0
         for idx, _ in enumerate(seq):
             offsets.append(cur)
             if idx + 1 < len(seq):
-                cur += STEP_PARTNER if are_partners_linked(seq[idx], seq[idx + 1]) else STEP_SIBLING
+                cur += _partner_step(seq[idx], seq[idx + 1])
         span = offsets[-1] if offsets else 0
         return {
             "members": seq,
@@ -1574,9 +1595,12 @@ def tidy_family_layout(members):
             "branch": branch_tag,
             "pids": pids,
             "bridge_indices": bridge_indices,
+            "side": side,
+            "anchor_idx": anchor_idx,
         }
 
     all_row_blocks = []
+    central_axis_x = 0.0
 
     for row_idx, gen in enumerate(gens):
         row_y = ROW_Y_START + row_idx * ROW_Y_STEP
@@ -1660,41 +1684,87 @@ def tidy_family_layout(members):
                     visited.add(item["id"])
                 seq.extend(sub_seq)
 
-            row_blocks.append(_build_block(seq, "bridge", bridge_indices=(p_idx, m_idx)))
+            row_blocks.append(_build_block(seq, "bridge", bridge_indices=(p_idx, m_idx), side="center"))
 
         # 2) Resto de integrantes del nivel, agrupados por rama y clúster de hermanos
         for m in row_members:
             if m["id"] in visited:
                 continue
             m_br = _effective_branch(m)
-            partner_left = m_br == "paterna"
             cluster = [s for s in _sibling_cluster(m, gen_by_id, visited) if s["id"] not in visited]
             if not cluster:
                 cluster = [m]
+
+            # Determinar padres del clúster y lado respecto del eje central
+            pids = ()
+            for item in cluster:
+                ip = _parents_in_tree(item)
+                if ip:
+                    pids = ip
+                    break
+
+            blk_side = None
+            if row_idx > 0 and pids:
+                p_xs = [by_id[pid].get("x", 0) for pid in pids if pid in by_id]
+                p_center = sum(p_xs) / len(p_xs)
+                if p_center < central_axis_x - 60:
+                    blk_side = "left"
+                elif p_center > central_axis_x + 60:
+                    blk_side = "right"
+                else:
+                    blk_side = "center"
+
             reserved_ids = {s["id"] for s in cluster}
-            seq = []
-            for s in cluster:
+            units = []
+            for s_idx, s in enumerate(cluster):
                 if s["id"] in visited:
                     continue
+                if blk_side == "left":
+                    p_left = True
+                elif blk_side == "right":
+                    p_left = False
+                elif blk_side == "center" and len(cluster) >= 2:
+                    p_left = s_idx < len(cluster) / 2
+                else:
+                    p_left = m_br == "paterna"
                 sub_visited = set(visited) | (reserved_ids - {s["id"]})
-                sub_seq = _expand_member_with_partners(s, gen, sub_visited, partner_on_left=partner_left)
+                sub_seq = _expand_member_with_partners(s, gen, sub_visited, partner_on_left=p_left)
                 for item in sub_seq:
                     visited.add(item["id"])
-                seq.extend(sub_seq)
-            if seq:
-                pids = _parents_in_tree(seq[0])
-                for item in seq:
-                    ip = _parents_in_tree(item)
-                    if ip:
-                        pids = ip
-                        break
-                row_blocks.append(_build_block(seq, m_br, pids=pids))
+                units.append((s["id"], sub_seq))
 
-        # Ordenar bloques de izquierda a derecha: paterna -> bridge/ambas -> materna
+            # Para familias descentradas a la IZQUIERDA, invertir el orden de hijos:
+            # el 1er hijo queda al extremo derecho (bajo el padre/madre más cercano al centro) y los demás hacia la izquierda.
+            anchor_member_id = cluster[0]["id"]
+            if blk_side == "left" and len(units) > 1:
+                units.reverse()
+
+            seq = []
+            for _, sub_seq in units:
+                seq.extend(sub_seq)
+
+            if seq:
+                anchor_idx = next((idx for idx, item in enumerate(seq) if item["id"] == anchor_member_id), 0)
+                row_blocks.append(_build_block(seq, m_br, pids=pids, side=blk_side, anchor_idx=anchor_idx))
+
+        # Ordenar bloques de izquierda a derecha:
+        # En filas hijas, priorizar el X ideal de los padres para que ramas izq/der nunca se crucen.
         def _block_sort_key(blk):
+            if blk["bridge_indices"] is not None:
+                p_idx, m_idx = blk["bridge_indices"]
+                p_hub = blk["members"][p_idx]
+                m_hub = blk["members"][m_idx]
+                p_px = [by_id[pid].get("x", 0) for pid in _parents_in_tree(p_hub)]
+                m_px = [by_id[pid].get("x", 0) for pid in _parents_in_tree(m_hub)]
+                all_px = p_px + m_px
+                return (sum(all_px) / len(all_px)) if all_px else central_axis_x
+            if row_idx > 0 and blk["pids"]:
+                p_px = [by_id[pid].get("x", 0) for pid in blk["pids"] if pid in by_id]
+                if p_px:
+                    return sum(p_px) / len(p_px)
             if blk["branch"] == "bridge":
-                return (1, blk["members"][0].get("x", 0))
-            return (branch_order.get(blk["branch"], 1), blk["members"][0].get("x", 0))
+                return central_axis_x
+            return branch_order.get(blk["branch"], 1) * 10000 + blk["members"][0].get("x", 0)
 
         row_blocks.sort(key=_block_sort_key)
 
@@ -1731,17 +1801,29 @@ def tidy_family_layout(members):
                     blk["origin"] = round(mid - hub_rel_mid)
                 elif blk["pids"]:
                     parent_xs = [by_id[pid].get("x", 0) for pid in blk["pids"] if pid in by_id]
-                    center_x = sum(parent_xs) / len(parent_xs)
-                    blk["origin"] = round(center_x - blk["span"] / 2)
+                    if blk.get("side") == "left":
+                        inner_parent_x = max(parent_xs)
+                        blk["origin"] = round(inner_parent_x - blk["offsets"][blk["anchor_idx"]])
+                    elif blk.get("side") == "right":
+                        inner_parent_x = min(parent_xs)
+                        blk["origin"] = round(inner_parent_x - blk["offsets"][blk["anchor_idx"]])
+                    else:
+                        center_x = sum(parent_xs) / len(parent_xs)
+                        blk["origin"] = round(center_x - blk["span"] / 2)
                 elif prev_right is not None:
                     blk["origin"] = prev_right + GAP_GROUP
                 else:
                     blk["origin"] = round(-blk["span"] / 2)
                 prev_right = blk["origin"] + blk["span"]
 
-            _resolve_row_overlaps(row_blocks)
+            _resolve_row_overlaps(row_blocks, min_gap=STEP_SIBLING)
 
         _apply_block_positions(row_blocks, row_y)
+        for blk in row_blocks:
+            if blk["bridge_indices"] is not None:
+                p_idx, m_idx = blk["bridge_indices"]
+                central_axis_x = (blk["members"][p_idx]["x"] + blk["members"][m_idx]["x"]) / 2
+                break
         all_row_blocks.append((row_y, row_blocks))
 
     # 4) Pasada bottom-up: centrar parejas/bloques sin padres sobre sus hijos directos
@@ -5380,12 +5462,40 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         ref_y = round(float(ref_member.get("y", 110)))
         count = len(cleaned_entries)
         span = (count - 1) * 295
+        step_dir = "right"
         if relation == "children":
             co_p = find_member(data, co_parent_id) if co_parent_id else None
-            center_x = (ref_x + round(float(co_p.get("x", ref_x)))) / 2 if co_p else ref_x
+            parent_xs = [ref_x]
+            if co_p:
+                parent_xs.append(round(float(co_p.get("x", ref_x))))
+            p_center = sum(parent_xs) / len(parent_xs)
+            by_id_curr = {m["id"]: m for m in members if m.get("id")}
+            tree_axis_x = None
+            for m_curr in members:
+                if str(m_curr.get("branch") or "").strip().lower() != "paterna":
+                    continue
+                for pr in get_member_partnerships(m_curr):
+                    sp = by_id_curr.get(pr.get("partnerId"))
+                    if sp and str(sp.get("branch") or "").strip().lower() == "materna":
+                        tree_axis_x = (float(m_curr.get("x", 0)) + float(sp.get("x", 0))) / 2
+                        break
+                if tree_axis_x is not None:
+                    break
+            if tree_axis_x is None:
+                tree_axis_x = (sum(float(m.get("x", 0)) for m in members) / len(members)) if members else ref_x
             base_y = ref_y + 270
-            start_x = round(center_x - span / 2)
-            slot_dir = "left" if target_branch == "paterna" else "right"
+            if p_center < tree_axis_x - 60:
+                slot_dir = "left"
+                step_dir = "left"
+                start_x = max(parent_xs)
+            elif p_center > tree_axis_x + 60:
+                slot_dir = "right"
+                step_dir = "right"
+                start_x = min(parent_xs)
+            else:
+                slot_dir = "left" if target_branch == "paterna" else "right"
+                step_dir = "right"
+                start_x = round(p_center - span / 2)
         elif relation == "parents":
             base_y = ref_y - 270
             start_x = round(ref_x - span / 2)
@@ -5393,10 +5503,12 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         elif relation == "siblings":
             base_y = ref_y
             slot_dir = "left" if target_branch == "paterna" else "right"
+            step_dir = slot_dir
             start_x = ref_x - 295 if slot_dir == "left" else ref_x + 295
         else:
             base_y = ref_y
             slot_dir = "left" if ref_branch == "paterna" else "right"
+            step_dir = slot_dir
             start_x = ref_x - 295 if slot_dir == "left" else ref_x + 295
 
         existing_ref_sibs = list(dict.fromkeys(str(s).strip() for s in (ref_member.get("siblingIds") or []) if str(s).strip()))
@@ -5409,7 +5521,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             birth_year = entry["birthYear"]
             words = full_name.split()
             initials = (words[0][0] + words[-1][0]).upper() if len(words) >= 2 else (full_name[:2].upper() or "FF")
-            desired_x = start_x - idx * 295 if (relation in ("siblings", "partners") and slot_dir == "left") else start_x + idx * 295
+            desired_x = start_x - idx * 295 if step_dir == "left" else start_x + idx * 295
             pos_x = _find_free_slot(desired_x, base_y, slot_dir)
 
             new_member = {
