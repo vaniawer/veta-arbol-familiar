@@ -11,7 +11,7 @@
   <title>🌳 Árbol Familiar</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%237C4D33'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='38'%3E%F0%9F%8C%B3%3C/text%3E%3C/svg%3E" />
   <link rel="manifest" href="./manifest.json" />
-  <link rel="stylesheet" href="./styles.css?v=26" />
+  <link rel="stylesheet" href="./styles.css?v=27" />
 </head>
 <body>
   <!-- ========================================================================
@@ -469,22 +469,22 @@
     <div id="drawer-pending-delete-alert" class="auth-error hidden" style="margin: 6px 14px 0;"></div>
 
     <!-- Pestañas de acceso directo a Biografía, Cartas con Voz, Fotos y Videos -->
-    <nav class="drawer-tabs">
-      <button class="drawer-tab active" data-tab="bio">
+    <nav class="drawer-tabs" role="tablist" aria-label="Secciones del familiar">
+      <button type="button" role="tab" aria-selected="true" class="drawer-tab active" data-tab="bio">
         <span>📜 Bio</span>
         <span id="tab-pending-bio" class="tab-badge hidden" title="Pendiente de validación">⏳</span>
       </button>
-      <button class="drawer-tab" data-tab="letters">
+      <button type="button" role="tab" aria-selected="false" class="drawer-tab" data-tab="letters">
         <span>📜 Recuerdos</span>
         <span id="tab-count-letters" class="tab-badge">1</span>
         <span id="tab-pending-letters" class="tab-badge hidden" title="Pendiente de validación">⏳</span>
       </button>
-      <button class="drawer-tab" data-tab="photos">
+      <button type="button" role="tab" aria-selected="false" class="drawer-tab" data-tab="photos">
         <span>📷 Fotos</span>
         <span id="tab-count-photos" class="tab-badge">2</span>
         <span id="tab-pending-photos" class="tab-badge hidden" title="Pendiente de validación">⏳</span>
       </button>
-      <button class="drawer-tab" data-tab="videos">
+      <button type="button" role="tab" aria-selected="false" class="drawer-tab" data-tab="videos">
         <span>🎬 Videos</span>
         <span id="tab-count-videos" class="tab-badge">1</span>
         <span id="tab-pending-videos" class="tab-badge hidden" title="Pendiente de validación">⏳</span>
@@ -1347,6 +1347,6 @@
   <!-- TOAST DE NOTIFICACIÓN (TOP-LAYER VIA POPOVER MANUAL) -->
   <div id="toast" class="toast hidden" popover="manual" role="status" aria-live="polite"></div>
 
-  <script defer src="./app.js?v=26"></script>
+  <script defer src="./app.js?v=27"></script>
 </body>
 </html>

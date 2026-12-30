@@ -4115,10 +4115,15 @@ function setupDrawerEvents() {
     tabBtn.addEventListener("click", () => {
       stopVoicePlayback();
       const tabName = tabBtn.dataset.tab;
-      document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".drawer-tab").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
       document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
 
       tabBtn.classList.add("active");
+      tabBtn.setAttribute("aria-selected", "true");
+      tabBtn.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
       document.getElementById(`tab-panel-${tabName}`)?.classList.add("active");
     });
   });
