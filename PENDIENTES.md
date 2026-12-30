@@ -504,30 +504,66 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 
 ---
 
+## 52. Lienzo ampliado con margen izquierdo holgado y ordenamiento automático por rama corregido
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Ampliar los límites del lienzo (`6000 × 3200`, arrastre libre en `x: -6000..12000` / `y: -2000..8000`, zoom mínimo `0.20`), calcular dinámicamente las bandas de generación y el minimapa (soportando coordenadas negativas y árboles muy anchos) y corregir `tidy_family_layout()` para detectar parejas puente (`paterna ↔ materna`), ubicar todos los hermanos paternos estrictamente a la izquierda y todos los maternos estrictamente a la derecha con margen izquierdo amplio (`TARGET_LEFT_MARGIN = 1400`) y corrimiento par para preservar el redondeo de puntos medios `.5`.
+- **Archivos involucrados:**
+  - `server.py` (`tidy_family_layout()`, `normalize_canvas_left_margin()`, `_post_member()`), `public/app.js` (`renderGenerationBands()`, `setupCanvasInteractions()`, `fitTreeToScreen()`, `renderMinimap()`), `public/styles.css`, `public/index.html`, `public/sw.js` (`v25`), `test_server.py`
+
+---
+
+## 53. Apartado "Herramientas → Carga masiva" con tabla estilo hoja de cálculo e importación CSV
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Incorporar el apartado **`🧰 Herramientas`** con **`📥 Carga masiva`** en el menú lateral (debajo de *Administración y Seguridad* y por encima de *Proyecto y Contacto*, visible solo para Propietario y Co-editores). Incluye aviso explícito de que todos los ingresos del lote deben pertenecer a un mismo nivel genealógico, selectores de pariente de referencia, parentesco (`Hijos/as`, `Hermanos/as`, `Padres/Madres`, `Parejas`), segundo progenitor opcional y rama, tabla editable estilo hoja de cálculo (`Nombre`, `Apellido`, `Nacimiento`) con navegación por `Tab`/`Enter`, pegado directo desde Excel/Google Sheets/CSV, importación de `.csv`, validación en vivo y endpoint atómico `POST /api/family/bulk-members` (máx. 100 por lote).
+- **Archivos involucrados:**
+  - `server.py` (`parse_bulk_members_csv()`, `_post_bulk_members()`), `public/index.html`, `public/styles.css`, `public/app.js` (`parseBulkCsvClient()`, `setupBulkImportModal()`, `updateRoleUI()`), `public/sw.js` (`v25`), `test_server.py`
+
+---
+
+## 54. Alineación del primer hijo con el progenitor más cercano al centro y separación dinámica entre padres
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** En el ordenamiento automático (`tidy_family_layout()`) y la carga masiva de hijos (`_post_bulk_members()`), las familias descentradas respecto del eje central alinean su **1er hijo** en vertical exacta bajo el progenitor más cercano al centro (`max(parent_xs)` a la izquierda, `min(parent_xs)` a la derecha) y acumulan el resto de los hijos hacia afuera (izquierda o derecha según corresponda), manteniendo centrados los hijos de la pareja central. Además, las parejas vinculadas se separan dinámicamente según la cantidad de hijos en común (`295 px` con 0–1 hijo, `+28 px` por hijo adicional hasta un tope de `435 px` con 6+ hijos) para dejar más visible el inicio de las líneas de descendencia.
+- **Archivos involucrados:**
+  - `server.py` (`tidy_family_layout()`, `_partner_step()`, `_resolve_row_overlaps()`, `_post_bulk_members()`), `test_server.py`, `README.md`
+
+---
+
+## 55. Ordenamiento cronológico izquierda → derecha (mayor a menor) por rama en todas las vistas
+- **Estado:** `[x] Arreglado/Incorporado`
+- **Descripción:** Mantener siempre el orden cronológico de **izquierda a derecha de mayor a menor** (con desempate completo por `(año, mes, día)` en `_birth_date_sort_key()` y `compareMembersByBirthDate()`), preservando **rama paterna a la izquierda** y **rama materna a la derecha**. En familias descentradas a la izquierda, el hijo **menor** se alinea verticalmente bajo el progenitor más cercano al centro y los hermanos mayores se extienden hacia la izquierda; en familias a la derecha, el hijo **mayor** se alinea bajo el progenitor más cercano al centro y los hermanos menores se extienden hacia la derecha. El ordenamiento por rama y edad se aplica también a **Foco en Familiar**, **Lista**, chips de la biografía y carga masiva de hijos. El reordenamiento del lienzo en producción permanece manual por usuario (**✨ Ordenar mapa**).
+- **Archivos involucrados:**
+  - `server.py` (`_birth_date_sort_key()`, `tidy_family_layout()`, `_post_bulk_members()`), `public/app.js` (`parseDateParts()`, `compareMembersByBranchAndAge()`, `getMemberSiblings()`, `renderCompactListView()`, `renderFocusView()`), `public/sw.js` (`v26`), `public/index.html`, `test_server.py`, `README.md`
+
+---
+
 ## Implementación Guía de Web Moderna
 
-Modernización quirúrgica en **2 fases** siguiendo las directivas de **Google Modern Web Guidance** filtradas bajo criterio **Ponytail (`full`)** (cero dependencias externas nuevas, cero paso de build y arquitectura vanilla preservada), con verificación real en navegador mediante **Playwright** y pruebas unitarias (`23/23` OK).
+Modernización quirúrgica en **2 fases** integrada sobre `post-tailscale` (`f17fb60`, ítems #52–#55 incluidos) siguiendo las directivas de **Google Modern Web Guidance** filtradas bajo criterio **Ponytail (`full`)** (cero dependencias externas nuevas, cero paso de build y arquitectura vanilla preservada), con verificación real en navegador mediante **Playwright** y pruebas unitarias completas.
 
-### Fase 1 — Accesibilidad, Modo Oscuro Nativo, Formularios, Rendimiento y Limpieza Estática
+### Fase 1 — Accesibilidad, Modo Oscuro Nativo, Formularios, Rendimiento, UX Móvil y Limpieza Estática
 - **Estado:** `[x] Arreglado/Incorporado` (verificado con `legacy-scan`, `unittest` y Playwright)
 - **Zoom táctil desbloqueado y semántica accesible (`public/index.html`, `public/styles.css`):**
   - Se eliminaron `maximum-scale=1.0, user-scalable=no` de `<meta name="viewport">` para permitir hacer zoom en cartas, recuerdos y formularios (WCAG 1.4.4), conservando `touch-action: none` exclusivamente sobre `.canvas-viewport`.
-  - Se envolvió el buscador en `<search>`, se añadieron `aria-label` explícitos a todos los botones de solo ícono (`✕`, `−`, `+`, `⟲`, vistas y acciones rápidas) y `aria-hidden="true"` a los SVGs decorativos.
+  - Se envolvió el buscador en `<search>`, se añadieron `aria-label` explícitos a todos los botones de solo ícono (`✕`, `−`, `+`, `⟲`, vistas y acciones rápidas), `scope="col"` en la tabla de carga masiva y `aria-hidden="true"` en los SVGs decorativos.
   - Se agregaron estilos globales de `:focus-visible`, validación no intrusiva `:user-invalid`, `@media (prefers-reduced-motion: reduce)` y áreas táctiles mínimas de `44×44px` en `@media (pointer: coarse)` manteniendo la barra superior en una sola fila en móvil (`375×812`).
+- **Panel familiar a pantalla completa y pestañas deslizables en móvil (`public/styles.css`, `public/index.html`, `public/app.js`):**
+  - En móvil (`<= 768px`), `.member-drawer` ocupa el 100 % de la pantalla (`inset: 0; height: 100dvh; border-radius: 0;`), evitando la franja superior desperdiciada y permitiendo salto de línea limpio en `.drawer-name-row` para que el nombre del familiar nunca quede colapsado.
+  - `.drawer-tabs` (`Bio`, `Recuerdos`, `Fotos`, `Videos`) pasa a barra horizontal deslizable hacia ambos costados (`overflow-x: auto`, `touch-action: pan-x`, `overscroll-behavior-x: contain`, `scroll-snap-type: x proximity`, `flex: 1 0 auto`, `role="tablist"`/`role="tab"`/`aria-selected`), con difuminado progresivo en bordes (`animation-timeline: scroll()`) y centrado automático de la pestaña activa (`scrollIntoView`).
 - **Modo oscuro real de toda la interfaz (`public/index.html`, `public/styles.css`, `public/app.js`, `server.py`, `test_server.py`):**
   - Se declaró `<meta name="color-scheme" content="light dark" />` y `:root { color-scheme: light dark; accent-color: var(--accent-warm); }` con tokens `light-dark()` y fallback `@media (prefers-color-scheme: dark)` + sincronización por `:has(> head > meta[name="color-scheme"]...)` y `[data-color-scheme]`.
-  - Se añadió el modo `"system"` (**Auto**) como valor por defecto en backend y frontend (`get_user_theme()`, `set_user_theme()`, `applyCanvasTheme()`), adaptando tarjetas, barra superior, cajones, modales, inputs y utilidades locales al esquema activo (conservando tinta oscura legible en las hojas vintage `.paper-sheet`).
+  - Se añadió el modo `"system"` (**Auto**) como valor por defecto en backend y frontend (`get_user_theme()`, `set_user_theme()`, `applyCanvasTheme()`), adaptando tarjetas, barra superior, cajones, modales (incluida la tabla de carga masiva `#modal-bulk-import`), inputs y utilidades locales al esquema activo (conservando tinta oscura legible en las hojas vintage `.paper-sheet`).
 - **Formulario semántico de acceso por Código/PIN (`public/index.html`, `public/app.js`):**
   - Se convirtió `#auth-panel-code` en `<form novalidate>` con `type="submit"`, `autocomplete="name"`, `autocomplete="one-time-code"`, `autocorrect="off"`, `spellcheck="false"` y `enterkeyhint`, permitiendo ingresar directamente pulsando `Enter`.
 - **Rendimiento CSS/Medios, Service Worker y resolución de `legacy-scan` (`public/styles.css`, `public/app.js`, `public/sw.js`):**
   - Se agregó `defer` al script principal (`app.js`), `content-visibility: auto` emparejado con `contain-intrinsic-size` en listas fuera del pliegue (`.list-gen-group`, `.photo-card`, `.video-card`, `.paper-sheet`, `.perm-item`), `loading="lazy" decoding="async"` en imágenes dinámicas y `preload="none"` en videos de vista previa.
   - Se optimizó `public/sw.js` con estrategia `NetworkFirst` para navegaciones HTML y `CacheFirst` para estáticos versionados (`?v=`), excluyendo `/api/` y `/uploads/`.
-  - Se resolvieron los 8 hallazgos válidos de `legacy-scan`: 7 vaciados `.innerHTML = ""` migrados a `.replaceChildren()` y 1 ordenamiento inmutable migrado a `.toSorted()` (descartando como falso positivo el campo `#input-user-gemini-key` por tratarse de una API key externa opcional).
+  - Se resolvieron todos los hallazgos válidos de `legacy-scan` (incluidos los aportados por carga masiva): vaciados `.innerHTML = ""` migrados a `.replaceChildren()`, copias con `.sort()` migradas a `.toSorted()` y guarda segura de composición IME en `Enter` dentro de la tabla de carga masiva (descartando como falso positivo el campo `#input-user-gemini-key` por tratarse de una API key externa opcional).
+  - En la verificación Playwright + revisión Ponytail post-fusión se corrigió un bug de ordenamiento en `server.py:_post_bulk_members()` cuando se agregan hijos a padres del lado izquierdo sobre una fila ya ocupada (antes un hijo menor podía saltar por encima del mayor); ahora se precalculan y ordenan los espacios libres (`batch_child_xs`) preservando siempre mayor → menor de izquierda a derecha.
 
 ### Fase 2 — Overlays Nativos (`<dialog>`), Fin de `confirm`/`prompt`, Top-Layer `#toast`, SRI y Seguridad HTTP
 - **Estado:** `[x] Arreglado/Incorporado` (verificado con `unittest` y Playwright)
-- **Migración de los 11 modales a `<dialog>` nativo (`public/index.html`, `public/styles.css`, `public/app.js`):**
-  - Se convirtieron los 11 overlays `.modal-backdrop` (`#modal-permissions`, `#modal-upload`, `#modal-member`, `#modal-approvals`, `#modal-history`, `#modal-ocr-review`, `#modal-submit-comment`, `#modal-comments-inbox`, `#modal-photo-lightbox`, `#modal-new-tree`, `#modal-link-tree`) a `<dialog class="modal-dialog" closedby="any" aria-labelledby="...">` gestionados con `.showModal()` / `.close()`, contención de scroll en `dialog:modal` y `dialog::backdrop`, cierre con `Esc` y retorno automático de foco al invocador, limpieza de grabación de audio al evento `close` de `#modal-upload`, y fallback de coordenadas `pointerdown`/`pointerup` para navegadores sin `closedby` (Safari).
+- **Migración de los 12 modales a `<dialog>` nativo (`public/index.html`, `public/styles.css`, `public/app.js`):**
+  - Se convirtieron los 12 overlays `.modal-backdrop` (`#modal-permissions`, `#modal-upload`, `#modal-member`, `#modal-approvals`, `#modal-history`, `#modal-ocr-review`, `#modal-submit-comment`, `#modal-comments-inbox`, `#modal-photo-lightbox`, `#modal-new-tree`, `#modal-link-tree` y `#modal-bulk-import`) a `<dialog class="modal-dialog" closedby="any" aria-labelledby="...">` gestionados con `.showModal()` / `.close()`, contención de scroll en `dialog:modal` y `dialog::backdrop`, cierre con `Esc` y retorno automático de foco al invocador, limpieza de grabación de audio al evento `close` de `#modal-upload`, y fallback de coordenadas `pointerdown`/`pointerup` para navegadores sin `closedby` (Safari).
   - Se mantuvo `#auth-modal` como overlay accesible (`role="dialog" aria-modal="true"` + cierre con `Esc` cuando ya hay sesión activa) para no interferir con los elementos inyectados por Google Identity Services en `document.body`.
 - **Reemplazo total de los 7 `window.confirm()` / `window.prompt()` (`public/index.html`, `public/app.js`):**
   - Se incorporó un único `<dialog id="modal-confirm-prompt">` reutilizable (`askConfirmDialog()` y `askPromptDialog()` con `<form method="dialog">`, `formnovalidate` en Cancelar, foco en la acción segura en confirmaciones destructivas y limpieza de `returnValue`), apilable en el top-layer sobre otros `<dialog>` abiertos.
@@ -536,9 +572,9 @@ Modernización quirúrgica en **2 fases** siguiendo las directivas de **Google M
 - **Seguridad Web: SRI verificada y cabeceras HTTP modernas (`public/app.js`, `server.py`, `public/sw.js`, `test_server.py`):**
   - Se fijó `tesseract.js@5.1.1` y se añadieron hashes reales `integrity="sha384-..."` + `crossOrigin="anonymous"` a Leaflet `1.9.4` (CSS/JS) y Tesseract `5.1.1` (sin SRI en `accounts.google.com/gsi/client` por ser un recurso dinámico no versionado).
   - En `server.py` se agregaron `Cross-Origin-Opener-Policy: same-origin-allow-popups`, `Permissions-Policy: camera=(), geolocation=(), microphone=(self)`, `Content-Security-Policy` aplicada para `object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`, `Content-Security-Policy-Report-Only` completa (0 violaciones en pruebas Playwright), y `Clear-Site-Data: "cookies", "storage"` en `POST /api/session/logout`.
-  - Caché PWA actualizada a `arbol-familiar-v26` y nueva prueba unitaria `test_modern_web_security_headers_and_logout_clear_site_data`.
+  - Caché PWA actualizada a `arbol-familiar-v28` y prueba unitaria `test_modern_web_security_headers_and_logout_clear_site_data`.
 
 ### Decisiones de Alcance (Filtro Ponytail `full`)
 - **Descartado intencionalmente por sobre-ingeniería (YAGNI):** reescribir `public/app.js` en framework/Web Components o agregar bundler/Vite, reemplazar las plantillas `innerHTML` ya escapadas con `escapeHTML()` por `setHTML()` + DOMPurify, y reimplementar los cajones laterales con polyfills de Popover/Anchor Positioning o `scroll-snap` + `animation-timeline`.
 - **Archivos involucrados:**
-  - `public/index.html`, `public/styles.css`, `public/app.js`, `public/sw.js` (`v26`), `server.py`, `test_server.py`, `PENDIENTES.md`
+  - `public/index.html`, `public/styles.css`, `public/app.js`, `public/sw.js` (`v28`), `server.py`, `test_server.py`, `PENDIENTES.md`

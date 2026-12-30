@@ -7,6 +7,7 @@ Puerto por defecto: 8765
 
 import base64
 import copy
+import csv
 import hashlib
 import hmac
 import html
@@ -1317,35 +1318,151 @@ def are_partners_linked(m1, m2):
     return False
 
 
-def normalize_canvas_left_margin(members, min_x=100):
-    """Desplaza todo el lienzo hacia la derecha si alguna tarjeta quedó muy cerca o debajo de x=60."""
+def normalize_canvas_left_margin(members, min_x=1200):
+    """Desplaza todo el lienzo hacia la derecha si alguna tarjeta quedó por debajo del umbral izquierdo."""
     if not members:
         return members
     min_val = min(m.get("x", 0) for m in members)
-    if min_val < 60:
+    threshold = 60 if min_x <= 100 else min_x
+    if min_val < threshold:
         shift = int(min_x - min_val)
         for m in members:
             m["x"] = m.get("x", 0) + shift
     return members
 
 
+def _birth_date_sort_key(member_obj):
+    """Clave cronológica comparable (año, mes, día) para ordenar de mayor (más antiguo) a menor."""
+    raw = str(member_obj.get("birthYear") or "").strip()
+    if not raw:
+        return (9999, 99, 99)
+
+    # YYYY-MM-DD
+    m_iso = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", raw)
+    if m_iso:
+        return (int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+
+    # DD/MM/YYYY o DD-MM-YYYY
+    m_dmy = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$", raw)
+    if m_dmy:
+        return (int(m_dmy.group(3)), int(m_dmy.group(2)), int(m_dmy.group(1)))
+
+    # YYYY-MM o MM/YYYY
+    m_ym = re.match(r"^(\d{4})-(\d{1,2})$", raw)
+    if m_ym:
+        return (int(m_ym.group(1)), int(m_ym.group(2)), 99)
+    m_my = re.match(r"^(\d{1,2})[/-](\d{4})$", raw)
+    if m_my:
+        return (int(m_my.group(2)), int(m_my.group(1)), 99)
+
+    # Solo año de 4 dígitos
+    m_year = re.search(r"\b(\d{4})\b", raw)
+    if m_year:
+        return (int(m_year.group(1)), 99, 99)
+
+    return (9999, 99, 99)
+
+
+_birth_year_sort_key = _birth_date_sort_key
+
+
+def parse_bulk_members_csv(csv_text):
+    """Parsea líneas estilo CSV (nombre, apellido, fecha/año de nacimiento) aceptando ',' o ';'."""
+    entries = []
+    if not csv_text or not str(csv_text).strip():
+        return entries
+
+    header_tokens = {
+        "nombre", "nombres", "name", "first", "firstname", "first_name",
+        "apellido", "apellidos", "lastname", "last", "last_name", "surname",
+        "nacimiento", "fecha", "fecha_nacimiento", "fechadenacimiento", "anio", "año", "year", "birth", "birthyear", "birthdate",
+    }
+
+    for line_idx, raw_line in enumerate(str(csv_text).splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        delimiter = ";" if stripped.count(";") > stripped.count(",") else ","
+        row = next(csv.reader(io.StringIO(stripped), delimiter=delimiter), [])
+        cells = [c.strip() for c in row]
+        if not any(cells):
+            continue
+        if line_idx == 1 or len(entries) == 0:
+            lowered = [re.sub(r"\s+", "_", c.lower()) for c in cells if c]
+            if lowered and sum(1 for tok in lowered if tok in header_tokens) >= 2:
+                continue
+            if len(lowered) == 1 and lowered[0] in ("nombre", "nombres", "name"):
+                continue
+
+        first_name = cells[0] if len(cells) >= 1 else ""
+        last_name = cells[1] if len(cells) >= 2 else ""
+        birth_date = cells[2] if len(cells) >= 3 else ""
+        entries.append(
+            {
+                "firstName": first_name,
+                "lastName": last_name,
+                "birthDate": birth_date,
+            }
+        )
+    return entries
+
+
 def tidy_family_layout(members):
     """
     Reordena geométricamente las tarjetas de TODOS los familiares actuales (incluyendo n-nupcias)
-    por nivel generacional, rama y pareja, ubicando rama paterna a la izquierda, ambas al centro,
-    rama materna a la derecha, ex-parejas/fallecidos a un lado, pareja actual al otro e hijos centrados.
+    por nivel generacional, rama y pareja:
+    - Rama paterna (y sus hermanos) estrictamente a la izquierda.
+    - Pareja puente (paterna ♥ materna) y descendientes compartidos al centro.
+    - Rama materna (y sus hermanos) estrictamente a la derecha.
+    - Ex-parejas / parejas fallecidas a un lado, pareja actual al otro.
+    - Margen izquierdo amplio para seguir expandiendo y moviendo tarjetas sin tope.
     """
     if not members:
         return members
+
+    STEP_PARTNER = 295
+    STEP_SIBLING = 295
+    GAP_GROUP = 355
+    ROW_Y_START = 110
+    ROW_Y_STEP = 270
+    TARGET_LEFT_MARGIN = 1400
 
     gens = sorted(set(int(m.get("generation", 1)) for m in members))
     by_id = {m["id"]: m for m in members}
     branch_order = {"paterna": 0, "ambas": 1, "ninguna": 1, "materna": 2}
 
-    def effective_branch(member_obj):
+    def _parents_in_tree(member_obj):
+        return tuple(sorted(pid for pid in (member_obj.get("parentIds") or []) if pid in by_id))
+
+    def _effective_branch(member_obj, _depth=0):
         br = str(member_obj.get("branch") or "ninguna").strip().lower()
         if br in ("paterna", "materna", "ambas"):
             return br
+        if _depth > 2:
+            return "ambas"
+        pids = _parents_in_tree(member_obj)
+        if pids:
+            p_branches = {
+                str(by_id[pid].get("branch") or "ninguna").strip().lower()
+                for pid in pids
+                if pid in by_id
+            }
+            p_branches = {b for b in p_branches if b in ("paterna", "materna", "ambas")}
+            if p_branches == {"paterna"}:
+                return "paterna"
+            if p_branches == {"materna"}:
+                return "materna"
+            if "paterna" in p_branches and "materna" in p_branches:
+                return "ambas"
+            if "ambas" in p_branches:
+                return "ambas"
+        gen = int(member_obj.get("generation", 1))
+        for sib_id in (member_obj.get("siblingIds") or []):
+            sib = by_id.get(sib_id)
+            if sib and int(sib.get("generation", 1)) == gen:
+                sbr = str(sib.get("branch") or "").strip().lower()
+                if sbr in ("paterna", "materna", "ambas"):
+                    return sbr
         parts = get_member_partnerships(member_obj)
         if len(parts) == 1:
             sp = by_id.get(parts[0].get("partnerId"))
@@ -1355,204 +1472,427 @@ def tidy_family_layout(members):
                     return sp_br
         return "ambas"
 
-    for row_idx, gen in enumerate(gens):
-        row_y = 110 + row_idx * 270
-        row_members = [m for m in members if int(m.get("generation", 1)) == gen]
-        row_members.sort(
-            key=lambda m: (branch_order.get(effective_branch(m), 1), m.get("x", 0))
+    def _member_sort_key(m):
+        # Priorizar vínculos de sangre para que ninguna pareja sin padres absorba antes a su cónyuge y rompa el clúster
+        kin_priority = 0 if _parents_in_tree(m) else (1 if (m.get("siblingIds") or []) else 2)
+        return (
+            kin_priority,
+            branch_order.get(_effective_branch(m), 1),
+            _birth_date_sort_key(m),
+            m.get("x", 0),
+            m.get("id", ""),
         )
 
-        ordered_row = []
-        visited = set()
+    def _sibling_cluster(start_m, gen_by_id, excluded_ids):
+        """Recolecta transitivamente todos los hermanos del mismo nivel (por parentIds o siblingIds)."""
+        cluster = []
+        seen = set(excluded_ids)
+        queue = [start_m]
+        seen.add(start_m["id"])
+        while queue:
+            curr = queue.pop(0)
+            cluster.append(curr)
+            c_pids = _parents_in_tree(curr)
+            neighbors = []
+            if c_pids:
+                for cand in gen_by_id.values():
+                    if cand["id"] not in seen and _parents_in_tree(cand) == c_pids:
+                        neighbors.append(cand)
+            for sid in (curr.get("siblingIds") or []):
+                cand = gen_by_id.get(sid)
+                if cand and cand["id"] not in seen:
+                    neighbors.append(cand)
+            for cand in gen_by_id.values():
+                if cand["id"] not in seen and curr["id"] in (cand.get("siblingIds") or []):
+                    neighbors.append(cand)
+            for cand in neighbors:
+                if cand["id"] not in seen:
+                    seen.add(cand["id"])
+                    queue.append(cand)
+        cluster.sort(key=lambda x: (_birth_date_sort_key(x), x.get("x", 0), x.get("id", "")))
+        return cluster
 
+    def _expand_member_with_partners(hub, gen, visited, partner_on_left=False):
+        m_parts = get_member_partnerships(hub)
+        if len(m_parts) == 1:
+            other = by_id.get(m_parts[0].get("partnerId"))
+            if (
+                other
+                and int(other.get("generation", 1)) == gen
+                and other["id"] not in visited
+                and len(get_member_partnerships(other)) > 1
+            ):
+                hub = other
+
+        hub_parts = sorted(get_member_partnerships(hub), key=lambda p: int(p.get("order", 1)))
+        seq = []
+        if len(hub_parts) > 1:
+            left_partners = [p for p in hub_parts if p.get("status") in ("previous", "deceased")]
+            right_partners = [p for p in hub_parts if p.get("status") not in ("previous", "deceased")]
+            for p in left_partners:
+                pid = p.get("partnerId")
+                cand = by_id.get(pid)
+                if cand and pid not in visited and int(cand.get("generation", 1)) == gen:
+                    visited.add(pid)
+                    seq.append(cand)
+            if hub["id"] not in visited:
+                visited.add(hub["id"])
+                seq.append(hub)
+            for p in right_partners:
+                pid = p.get("partnerId")
+                cand = by_id.get(pid)
+                if cand and pid not in visited and int(cand.get("generation", 1)) == gen:
+                    visited.add(pid)
+                    seq.append(cand)
+        else:
+            sp = None
+            if len(hub_parts) == 1:
+                cand = by_id.get(hub_parts[0].get("partnerId"))
+                if cand and cand["id"] not in visited and int(cand.get("generation", 1)) == gen:
+                    sp = cand
+            if partner_on_left and sp:
+                visited.add(sp["id"])
+                seq.append(sp)
+            if hub["id"] not in visited:
+                visited.add(hub["id"])
+                seq.append(hub)
+            if not partner_on_left and sp:
+                visited.add(sp["id"])
+                seq.append(sp)
+        return seq
+
+    def _resolve_row_overlaps(row_blocks, min_gap=GAP_GROUP):
+        """Evita solapamientos entre bloques empujando el lado izquierdo/paterno hacia la izquierda y el derecho/materno hacia la derecha."""
+        if len(row_blocks) <= 1:
+            return
+        for i in range(len(row_blocks) - 1):
+            b_left = row_blocks[i]
+            b_right = row_blocks[i + 1]
+            left_max = b_left["origin"] + b_left["span"]
+            right_min = b_right["origin"]
+            min_allowed = left_max + min_gap
+            if right_min < min_allowed:
+                overlap = min_allowed - right_min
+                left_pushes_out = (
+                    b_left.get("side") == "left"
+                    or (b_left.get("side") is None and b_left["branch"] == "paterna")
+                )
+                right_stays_or_is_right = (
+                    b_right.get("side") in ("right", "center")
+                    or b_right["branch"] in ("ambas", "materna", "bridge")
+                )
+                if left_pushes_out and right_stays_or_is_right:
+                    b_left["origin"] -= overlap
+                    for j in range(i - 1, -1, -1):
+                        prev_b = row_blocks[j]
+                        next_b = row_blocks[j + 1]
+                        prev_max = prev_b["origin"] + prev_b["span"]
+                        if next_b["origin"] < prev_max + min_gap:
+                            prev_b["origin"] -= (prev_max + min_gap) - next_b["origin"]
+                else:
+                    b_right["origin"] += overlap
+
+    def _apply_block_positions(row_blocks, row_y):
+        for blk in row_blocks:
+            for member_item, rel_x in zip(blk["members"], blk["offsets"]):
+                member_item["x"] = round(blk["origin"] + rel_x)
+                member_item["y"] = row_y
+
+    def _partner_step(m1, m2):
+        if not are_partners_linked(m1, m2):
+            return STEP_SIBLING
+        pair_ids = {m1["id"], m2["id"]}
+        shared_children = sum(
+            1 for c in members
+            if pair_ids.issubset(set(c.get("parentIds") or []))
+        )
+        if shared_children <= 1:
+            return STEP_PARTNER
+        extra = min(140, (shared_children - 1) * 28)
+        return STEP_PARTNER + extra
+
+    def _build_block(seq, branch_tag, pids=(), bridge_indices=None, side=None, anchor_idx=0):
+        offsets = []
+        cur = 0
+        for idx, _ in enumerate(seq):
+            offsets.append(cur)
+            if idx + 1 < len(seq):
+                cur += _partner_step(seq[idx], seq[idx + 1])
+        span = offsets[-1] if offsets else 0
+        return {
+            "members": seq,
+            "offsets": offsets,
+            "span": span,
+            "origin": 0,
+            "branch": branch_tag,
+            "pids": pids,
+            "bridge_indices": bridge_indices,
+            "side": side,
+            "anchor_idx": anchor_idx,
+        }
+
+    all_row_blocks = []
+    central_axis_x = 0.0
+
+    for row_idx, gen in enumerate(gens):
+        row_y = ROW_Y_START + row_idx * ROW_Y_STEP
+        row_members = [m for m in members if int(m.get("generation", 1)) == gen]
+        row_members.sort(key=_member_sort_key)
+        gen_by_id = {m["id"]: m for m in row_members}
+
+        visited = set()
+        row_blocks = []
+
+        # 1) Detectar parejas puente paterna ↔ materna para mantener hermanos paternos a la izq y maternos a la der
+        bridges = []
+        seen_pairs = set()
+        for m in row_members:
+            if _effective_branch(m) != "paterna":
+                continue
+            for p in sorted(get_member_partnerships(m), key=lambda x: (0 if x.get("status") == "current" else 1, int(x.get("order", 1)))):
+                sp = gen_by_id.get(p.get("partnerId"))
+                if not sp or _effective_branch(sp) != "materna":
+                    continue
+                pair_key = tuple(sorted((m["id"], sp["id"])))
+                if pair_key not in seen_pairs:
+                    seen_pairs.add(pair_key)
+                    bridges.append((m, sp))
+
+        for p_hub, m_hub in bridges:
+            if p_hub["id"] in visited or m_hub["id"] in visited:
+                continue
+            visited.add(p_hub["id"])
+            visited.add(m_hub["id"])
+
+            p_cluster = [
+                s for s in _sibling_cluster(p_hub, gen_by_id, {m_hub["id"]})
+                if s["id"] != p_hub["id"] and s["id"] not in visited
+            ]
+            m_cluster = [
+                s for s in _sibling_cluster(m_hub, gen_by_id, {p_hub["id"]})
+                if s["id"] != m_hub["id"] and s["id"] not in visited
+            ]
+
+            seq = []
+            # Hermanos paternos (con sus parejas a la izquierda) estrictamente a la IZQUIERDA de p_hub
+            reserved_ids = {s["id"] for s in p_cluster} | {s["id"] for s in m_cluster}
+            for s in p_cluster:
+                if s["id"] in visited:
+                    continue
+                sub_visited = set(visited) | (reserved_ids - {s["id"]})
+                sub_seq = _expand_member_with_partners(s, gen, sub_visited, partner_on_left=True)
+                for item in sub_seq:
+                    visited.add(item["id"])
+                seq.extend(sub_seq)
+
+            # Ex-parejas / fallecidas de p_hub inmediatamente a la izquierda de p_hub
+            for p in sorted(get_member_partnerships(p_hub), key=lambda x: int(x.get("order", 1))):
+                pid = p.get("partnerId")
+                cand = gen_by_id.get(pid)
+                if cand and pid not in visited and pid not in reserved_ids and p.get("status") in ("previous", "deceased"):
+                    visited.add(pid)
+                    seq.append(cand)
+
+            p_idx = len(seq)
+            seq.append(p_hub)
+            m_idx = len(seq)
+            seq.append(m_hub)
+
+            # Ex-parejas / fallecidas de m_hub inmediatamente a la derecha de m_hub
+            for p in sorted(get_member_partnerships(m_hub), key=lambda x: int(x.get("order", 1))):
+                pid = p.get("partnerId")
+                cand = gen_by_id.get(pid)
+                if cand and pid not in visited and pid not in reserved_ids and p.get("status") in ("previous", "deceased"):
+                    visited.add(pid)
+                    seq.append(cand)
+
+            # Hermanos maternos (con sus parejas a la derecha) estrictamente a la DERECHA de m_hub
+            for s in m_cluster:
+                if s["id"] in visited:
+                    continue
+                sub_visited = set(visited) | (reserved_ids - {s["id"]})
+                sub_seq = _expand_member_with_partners(s, gen, sub_visited, partner_on_left=False)
+                for item in sub_seq:
+                    visited.add(item["id"])
+                seq.extend(sub_seq)
+
+            row_blocks.append(_build_block(seq, "bridge", bridge_indices=(p_idx, m_idx), side="center"))
+
+        # 2) Resto de integrantes del nivel, agrupados por rama y clúster de hermanos
         for m in row_members:
             if m["id"] in visited:
                 continue
+            m_br = _effective_branch(m)
+            cluster = [s for s in _sibling_cluster(m, gen_by_id, visited) if s["id"] not in visited]
+            if not cluster:
+                cluster = [m]
 
-            # Si este miembro es pareja única de alguien que tiene múltiples nupcias en la misma generación,
-            # usar al miembro con múltiples nupcias como núcleo del grupo
-            m_parts = get_member_partnerships(m)
-            hub = m
-            if len(m_parts) == 1:
-                other_id = m_parts[0].get("partnerId")
-                other = by_id.get(other_id)
-                if (
-                    other
-                    and int(other.get("generation", 1)) == gen
-                    and other["id"] not in visited
-                    and len(get_member_partnerships(other)) > 1
-                ):
-                    hub = other
+            # Determinar padres del clúster y lado respecto del eje central
+            pids = ()
+            for item in cluster:
+                ip = _parents_in_tree(item)
+                if ip:
+                    pids = ip
+                    break
 
-            hub_parts = sorted(get_member_partnerships(hub), key=lambda p: int(p.get("order", 1)))
-            if len(hub_parts) > 1:
-                # Ubicar ex-parejas / parejas fallecidas a la izquierda del núcleo y pareja actual a la derecha
-                left_partners = [
-                    p for p in hub_parts if p.get("status") in ("previous", "deceased")
-                ]
-                right_partners = [
-                    p for p in hub_parts if p.get("status") not in ("previous", "deceased")
-                ]
-                for p in left_partners:
-                    pid = p.get("partnerId")
-                    if pid in by_id and pid not in visited and int(by_id[pid].get("generation", 1)) == gen:
-                        visited.add(pid)
-                        ordered_row.append(by_id[pid])
-                if hub["id"] not in visited:
-                    visited.add(hub["id"])
-                    ordered_row.append(hub)
-                for p in right_partners:
-                    pid = p.get("partnerId")
-                    if pid in by_id and pid not in visited and int(by_id[pid].get("generation", 1)) == gen:
-                        visited.add(pid)
-                        ordered_row.append(by_id[pid])
-            else:
-                def _collect_unparented_siblings(root_member):
-                    if any(pid in by_id for pid in (root_member.get("parentIds") or [])):
-                        return []
-                    out = []
-                    for sib_id in (root_member.get("siblingIds") or []):
-                        sib = by_id.get(sib_id)
-                        if (
-                            sib
-                            and sib_id not in visited
-                            and int(sib.get("generation", 1)) == gen
-                            and not any(pid in by_id for pid in (sib.get("parentIds") or []))
-                        ):
-                            out.append(sib)
-                    return out
-
-                sp = None
-                if len(m_parts) == 1:
-                    sp_id = m_parts[0].get("partnerId")
-                    cand_sp = by_id.get(sp_id)
-                    if cand_sp and sp_id not in visited and int(cand_sp.get("generation", 1)) == gen:
-                        sp = cand_sp
-
-                visited.add(m["id"])
-                if sp:
-                    visited.add(sp["id"])
-
-                m_sibs = _collect_unparented_siblings(m)
-                for s in m_sibs:
-                    visited.add(s["id"])
-                sp_sibs = _collect_unparented_siblings(sp) if sp else []
-                for s in sp_sibs:
-                    visited.add(s["id"])
-
-                def _append_sib_with_partner(sib_obj, partner_on_left=False):
-                    s_parts = get_member_partnerships(sib_obj)
-                    s_sp = None
-                    if len(s_parts) == 1:
-                        cand = by_id.get(s_parts[0].get("partnerId"))
-                        if cand and cand["id"] not in visited and int(cand.get("generation", 1)) == gen:
-                            s_sp = cand
-                            visited.add(cand["id"])
-                    if partner_on_left and s_sp:
-                        ordered_row.append(s_sp)
-                    ordered_row.append(sib_obj)
-                    if not partner_on_left and s_sp:
-                        ordered_row.append(s_sp)
-
-                m_br = effective_branch(m)
-                if m_br == "paterna":
-                    for s in m_sibs:
-                        _append_sib_with_partner(s, partner_on_left=True)
-                    ordered_row.append(m)
-                    if sp:
-                        ordered_row.append(sp)
-                    for s in sp_sibs:
-                        _append_sib_with_partner(s, partner_on_left=False)
-                elif m_br == "materna":
-                    ordered_row.append(m)
-                    if sp:
-                        ordered_row.append(sp)
-                    for s in m_sibs:
-                        _append_sib_with_partner(s, partner_on_left=False)
-                    for s in sp_sibs:
-                        _append_sib_with_partner(s, partner_on_left=False)
+            blk_side = None
+            if row_idx > 0 and pids:
+                p_xs = [by_id[pid].get("x", 0) for pid in pids if pid in by_id]
+                p_center = sum(p_xs) / len(p_xs)
+                if p_center < central_axis_x - 60:
+                    blk_side = "left"
+                elif p_center > central_axis_x + 60:
+                    blk_side = "right"
                 else:
-                    ordered_row.append(m)
-                    if sp:
-                        ordered_row.append(sp)
-                    for s in m_sibs:
-                        _append_sib_with_partner(s, partner_on_left=False)
+                    blk_side = "center"
 
-        # Distribuir horizontalmente respetando la unión parental si tienen padres en la fila superior
-        has_parents_in_tree = any(
-            any(pid in by_id for pid in (m.get("parentIds") or [])) for m in ordered_row
-        )
-        if has_parents_in_tree and row_idx > 0:
-            # Agrupar por conjunto de padres para centrar hermanos bajo su unión parental
-            groups = []
-            idx = 0
-            while idx < len(ordered_row):
-                curr = ordered_row[idx]
-                pids = tuple(sorted(pid for pid in (curr.get("parentIds") or []) if pid in by_id))
-                grp = [curr]
-                idx += 1
-                while idx < len(ordered_row):
-                    nxt = ordered_row[idx]
-                    nxt_pids = tuple(sorted(pid for pid in (nxt.get("parentIds") or []) if pid in by_id))
-                    if pids and nxt_pids == pids:
-                        grp.append(nxt)
-                        idx += 1
-                    elif are_partners_linked(grp[-1], nxt):
-                        grp.append(nxt)
-                        idx += 1
-                    else:
-                        break
-                groups.append((pids, grp))
-
-            min_next_x = 100
-            for pids, grp in groups:
-                if pids and len(grp) > 1 and all(not get_member_partnerships(x) for x in grp):
-                    pass
-                elif pids and len(grp) > 1:
-                    # Ubicar al hijo con pareja materna al extremo derecho (si grupo es paterno) o viceversa
-                    p_branches = {effective_branch(by_id[pid]) for pid in pids if pid in by_id}
-                    if "paterna" in p_branches and "materna" not in p_branches:
-                        def _pat_child_key(item):
-                            for p in get_member_partnerships(item):
-                                sp = by_id.get(p.get("partnerId"))
-                                if sp and effective_branch(sp) == "materna":
-                                    return 1
-                            return 0 if not get_member_partnerships(item) else 0
-                        # Solo reordenar si no rompe pares de pareja contiguos
-                        if all(not are_partners_linked(grp[k], grp[k + 1]) for k in range(len(grp) - 1)):
-                            grp.sort(key=_pat_child_key)
-                    elif "materna" in p_branches and "paterna" not in p_branches:
-                        def _mat_child_key(item):
-                            for p in get_member_partnerships(item):
-                                sp = by_id.get(p.get("partnerId"))
-                                if sp and effective_branch(sp) == "paterna":
-                                    return 0
-                            return 1
-                        if all(not are_partners_linked(grp[k], grp[k + 1]) for k in range(len(grp) - 1)):
-                            grp.sort(key=_mat_child_key)
-
-                step = 295
-                grp_span = (len(grp) - 1) * step
-                if pids:
-                    parent_xs = [by_id[pid].get("x", 200) for pid in pids if pid in by_id]
-                    center_x = sum(parent_xs) / len(parent_xs)
-                    start_x = round(center_x - grp_span / 2)
+            reserved_ids = {s["id"] for s in cluster}
+            units = []
+            for s_idx, s in enumerate(cluster):
+                if s["id"] in visited:
+                    continue
+                if blk_side == "left":
+                    p_left = True
+                elif blk_side == "right":
+                    p_left = False
+                elif blk_side == "center" and len(cluster) >= 2:
+                    p_left = s_idx < len(cluster) / 2
                 else:
-                    start_x = min_next_x
-                start_x = max(min_next_x, start_x)
-                for i, member_item in enumerate(grp):
-                    member_item["x"] = start_x + i * step
-                    member_item["y"] = row_y
-                min_next_x = start_x + grp_span + 335
+                    p_left = m_br == "paterna"
+                sub_visited = set(visited) | (reserved_ids - {s["id"]})
+                sub_seq = _expand_member_with_partners(s, gen, sub_visited, partner_on_left=p_left)
+                for item in sub_seq:
+                    visited.add(item["id"])
+                units.append((s["id"], sub_seq))
+
+            # Mantener SIEMPRE el orden cronológico izquierda -> derecha (mayor -> menor):
+            # - Lado izquierdo: el hijo MENOR queda alineado bajo max(parent_xs) y los mayores se extienden a la izquierda.
+            # - Lado derecho: el hijo MAYOR queda alineado bajo min(parent_xs) y los menores se extienden a la derecha.
+            anchor_member_id = cluster[-1]["id"] if blk_side == "left" else cluster[0]["id"]
+
+            seq = []
+            for _, sub_seq in units:
+                seq.extend(sub_seq)
+
+            if seq:
+                anchor_idx = next((idx for idx, item in enumerate(seq) if item["id"] == anchor_member_id), 0)
+                row_blocks.append(_build_block(seq, m_br, pids=pids, side=blk_side, anchor_idx=anchor_idx))
+
+        # Ordenar bloques de izquierda a derecha:
+        # En filas hijas, priorizar el X ideal de los padres para que ramas izq/der nunca se crucen.
+        def _block_sort_key(blk):
+            if blk["bridge_indices"] is not None:
+                p_idx, m_idx = blk["bridge_indices"]
+                p_hub = blk["members"][p_idx]
+                m_hub = blk["members"][m_idx]
+                p_px = [by_id[pid].get("x", 0) for pid in _parents_in_tree(p_hub)]
+                m_px = [by_id[pid].get("x", 0) for pid in _parents_in_tree(m_hub)]
+                all_px = p_px + m_px
+                return (sum(all_px) / len(all_px)) if all_px else central_axis_x
+            if row_idx > 0 and blk["pids"]:
+                p_px = [by_id[pid].get("x", 0) for pid in blk["pids"] if pid in by_id]
+                if p_px:
+                    return sum(p_px) / len(p_px)
+            if blk["branch"] == "bridge":
+                return central_axis_x
+            return branch_order.get(blk["branch"], 1) * 10000 + blk["members"][0].get("x", 0)
+
+        row_blocks.sort(key=_block_sort_key)
+
+        # 3) Posicionamiento horizontal inicial SIN recorte max(100, start_x)
+        has_parents_in_tree = any(_parents_in_tree(m) for m in row_members)
+        if row_idx == 0 or not has_parents_in_tree:
+            cur_x = 0
+            for blk in row_blocks:
+                blk["origin"] = cur_x
+                cur_x += blk["span"] + GAP_GROUP
+            if row_blocks:
+                total_w = row_blocks[-1]["origin"] + row_blocks[-1]["span"]
+                shift = round(-total_w / 2)
+                for blk in row_blocks:
+                    blk["origin"] += shift
         else:
-            cur_x = 100 if len(ordered_row) > 5 else 240
-            for idx, m in enumerate(ordered_row):
-                m["x"] = cur_x
-                m["y"] = row_y
-                if idx + 1 < len(ordered_row) and are_partners_linked(m, ordered_row[idx + 1]):
-                    cur_x += 295
+            prev_right = None
+            for blk in row_blocks:
+                if blk["bridge_indices"] is not None:
+                    p_idx, m_idx = blk["bridge_indices"]
+                    p_hub = blk["members"][p_idx]
+                    m_hub = blk["members"][m_idx]
+                    p_px = [by_id[pid].get("x", 0) for pid in _parents_in_tree(p_hub)]
+                    m_px = [by_id[pid].get("x", 0) for pid in _parents_in_tree(m_hub)]
+                    if p_px and m_px:
+                        mid = (sum(p_px) / len(p_px) + sum(m_px) / len(m_px)) / 2
+                    elif p_px:
+                        mid = sum(p_px) / len(p_px)
+                    elif m_px:
+                        mid = sum(m_px) / len(m_px)
+                    else:
+                        mid = 0
+                    hub_rel_mid = (blk["offsets"][p_idx] + blk["offsets"][m_idx]) / 2
+                    blk["origin"] = round(mid - hub_rel_mid)
+                elif blk["pids"]:
+                    parent_xs = [by_id[pid].get("x", 0) for pid in blk["pids"] if pid in by_id]
+                    if blk.get("side") == "left":
+                        inner_parent_x = max(parent_xs)
+                        blk["origin"] = round(inner_parent_x - blk["offsets"][blk["anchor_idx"]])
+                    elif blk.get("side") == "right":
+                        inner_parent_x = min(parent_xs)
+                        blk["origin"] = round(inner_parent_x - blk["offsets"][blk["anchor_idx"]])
+                    else:
+                        center_x = sum(parent_xs) / len(parent_xs)
+                        blk["origin"] = round(center_x - blk["span"] / 2)
+                elif prev_right is not None:
+                    blk["origin"] = prev_right + GAP_GROUP
                 else:
-                    cur_x += 355
+                    blk["origin"] = round(-blk["span"] / 2)
+                prev_right = blk["origin"] + blk["span"]
+
+            _resolve_row_overlaps(row_blocks, min_gap=STEP_SIBLING)
+
+        _apply_block_positions(row_blocks, row_y)
+        for blk in row_blocks:
+            if blk["bridge_indices"] is not None:
+                p_idx, m_idx = blk["bridge_indices"]
+                central_axis_x = (blk["members"][p_idx]["x"] + blk["members"][m_idx]["x"]) / 2
+                break
+        all_row_blocks.append((row_y, row_blocks))
+
+    # 4) Pasada bottom-up: centrar parejas/bloques sin padres sobre sus hijos directos
+    for row_idx in range(len(all_row_blocks) - 2, -1, -1):
+        row_y, row_blocks = all_row_blocks[row_idx]
+        moved = False
+        for blk in row_blocks:
+            if any(_parents_in_tree(m) for m in blk["members"]):
+                continue
+            member_ids = {m["id"] for m in blk["members"]}
+            child_xs = [
+                m["x"] for m in members
+                if any(pid in member_ids for pid in (m.get("parentIds") or []))
+            ]
+            if child_xs:
+                active_pids = {
+                    pid for m in members for pid in (m.get("parentIds") or []) if pid in member_ids
+                }
+                parent_offsets = [
+                    rel_x for item, rel_x in zip(blk["members"], blk["offsets"])
+                    if item["id"] in active_pids
+                ]
+                anchor_rel = (min(parent_offsets) + max(parent_offsets)) / 2 if parent_offsets else blk["span"] / 2
+                children_center = (min(child_xs) + max(child_xs)) / 2
+                blk["origin"] = round(children_center - anchor_rel)
+                moved = True
+        if moved:
+            _resolve_row_overlaps(row_blocks)
+            _apply_block_positions(row_blocks, row_y)
+
+    # 5) Normalización final con margen izquierdo amplio (par para preservar redondeo exacto de puntos medios .5)
+    min_x = min(m.get("x", 0) for m in members)
+    shift_x = round(TARGET_LEFT_MARGIN - min_x)
+    if shift_x % 2 != 0:
+        shift_x += 1
+    if shift_x != 0:
+        for m in members:
+            m["x"] = round(m.get("x", 0) + shift_x)
 
     return members
 
@@ -3607,6 +3947,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             "/api/family/update-letter-ocr": self._post_update_letter_ocr,
             "/api/family/update-photo": self._post_update_photo,
             "/api/family/member": self._post_member,
+            "/api/family/bulk-members": self._post_bulk_members,
             "/api/family/delete-member": self._post_delete_member,
             "/api/family/comments": self._post_comments_create,
             "/api/family/comments/resolve": self._post_comments_resolve,
@@ -5008,11 +5349,8 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         updated_member["branch"] = branch_val
 
         replaced = sync_member_into_tree(members, updated_member, children_ids)
-        if not replaced and updated_member.get("x", 100) < 60:
-            if get_user_role(data, user_email) == "Propietario":
-                normalize_canvas_left_margin(members)
-            else:
-                updated_member["x"] = 60
+        if not replaced and updated_member.get("x", 100) < -4500 and get_user_role(data, user_email) == "Propietario":
+            normalize_canvas_left_margin(members, min_x=1200)
 
         ref_gen = (data.get("metadata") or {}).get("referenceGeneration", 1)
         gen_label = get_generation_label(updated_member.get("generation"), ref_gen)
@@ -5035,6 +5373,345 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 "ok": True,
                 "member": sanitized_member,
                 "members": sanitized.get("members", members),
+                "historyLog": sanitized.get("historyLog", []),
+            }
+        )
+
+    def _post_bulk_members(self, body, tree_id, user_email):
+        """Carga masiva atómica de parientes de un mismo nivel vinculados a un familiar de referencia."""
+        data = load_family_data(tree_id)
+        if not self._require_editor(data, user_email):
+            return
+
+        ref_id = str(body.get("referenceMemberId") or "").strip()
+        relation = str(body.get("relation") or "").strip().lower()
+        co_parent_id = str(body.get("coParentId") or "").strip()
+        branch_pref = str(body.get("branch") or "auto").strip().lower()
+
+        if relation not in ("children", "siblings", "parents", "partners"):
+            return self._send_json(
+                {"ok": False, "error": "Parentesco inválido. Usá children, siblings, parents o partners."},
+                400,
+            )
+
+        members = data.get("members", [])
+        ref_member = find_member(data, ref_id)
+        if not ref_member:
+            return self._send_json({"ok": False, "error": "El pariente de referencia no existe."}, 404)
+
+        if co_parent_id:
+            if co_parent_id == ref_id:
+                return self._send_json({"ok": False, "error": "El segundo progenitor no puede ser la misma persona."}, 400)
+            if not find_member(data, co_parent_id):
+                return self._send_json({"ok": False, "error": "El segundo progenitor seleccionado no existe."}, 404)
+        if relation != "children":
+            co_parent_id = ""
+
+        raw_entries = body.get("entries")
+        if raw_entries is None and body.get("csvText"):
+            raw_entries = parse_bulk_members_csv(body.get("csvText"))
+        if not isinstance(raw_entries, list) or len(raw_entries) == 0:
+            return self._send_json(
+                {"ok": False, "error": "No se encontraron parientes válidos para cargar."},
+                400,
+            )
+        if len(raw_entries) > 100:
+            return self._send_json(
+                {"ok": False, "error": "Máximo 100 parientes por lote."},
+                400,
+            )
+
+        cleaned_entries = []
+        for idx, item in enumerate(raw_entries, start=1):
+            if not isinstance(item, dict):
+                return self._send_json({"ok": False, "error": f"Fila {idx}: formato inválido."}, 400)
+            first_name = str(item.get("firstName") or item.get("nombre") or "").strip()
+            last_name = str(item.get("lastName") or item.get("apellido") or "").strip()
+            full_name = str(item.get("name") or f"{first_name} {last_name}").strip()[:120]
+            birth_date = str(item.get("birthDate") or item.get("birthYear") or item.get("nacimiento") or "").strip()[:40]
+            if not full_name:
+                return self._send_json(
+                    {"ok": False, "error": f"Fila {idx}: falta el nombre del familiar."},
+                    400,
+                )
+            if birth_date and is_future_birth_date(birth_date):
+                return self._send_json(
+                    {"ok": False, "error": f"Fila {idx} ({full_name}): la fecha de nacimiento no puede ser futura."},
+                    400,
+                )
+            cleaned_entries.append({"name": full_name, "birthYear": birth_date})
+
+        if relation == "children":
+            cleaned_entries.sort(key=lambda e: _birth_date_sort_key({"birthYear": e["birthYear"]}))
+
+        existing_ref_parents = list(
+            dict.fromkeys(str(p).strip() for p in (ref_member.get("parentIds") or []) if str(p).strip())
+        )
+        if relation == "parents" and len(existing_ref_parents) + len(cleaned_entries) > 2:
+            remaining = max(0, 2 - len(existing_ref_parents))
+            return self._send_json(
+                {
+                    "ok": False,
+                    "error": f"{ref_member.get('name')} ya tiene {len(existing_ref_parents)} padre(s)/madre(s). Solo podés agregar hasta {remaining} más.",
+                },
+                400,
+            )
+
+        ref_gen = int(ref_member.get("generation", 1))
+        if relation == "children":
+            target_gen = ref_gen + 1
+        elif relation == "parents":
+            target_gen = ref_gen - 1
+        else:
+            target_gen = ref_gen
+
+        ref_branch = str(ref_member.get("branch") or "ninguna").strip().lower()
+        if branch_pref in ("paterna", "materna", "ambas", "ninguna"):
+            target_branch = branch_pref
+        else:
+            if relation == "children":
+                co_p = find_member(data, co_parent_id) if co_parent_id else None
+                co_br = str((co_p or {}).get("branch") or "").strip().lower()
+                if co_p and {ref_branch, co_br} == {"paterna", "materna"}:
+                    target_branch = "ambas"
+                elif ref_branch in ("paterna", "materna", "ambas"):
+                    target_branch = ref_branch
+                elif co_br in ("paterna", "materna", "ambas"):
+                    target_branch = co_br
+                else:
+                    target_branch = "ninguna"
+            elif ref_branch in ("paterna", "materna", "ambas"):
+                target_branch = ref_branch
+            else:
+                target_branch = "ninguna"
+
+        ref_first_name = (str(ref_member.get("name") or "").strip().split() or [ref_id])[0]
+        if relation == "children":
+            default_role = f"Hijo/a de {ref_first_name}"
+        elif relation == "siblings":
+            default_role = f"Hermano/a de {ref_first_name}"
+        elif relation == "parents":
+            default_role = f"Padre/Madre de {ref_first_name}"
+        else:
+            default_role = f"Pareja de {ref_first_name}"
+
+        palette = ["#8C5A3C", "#4A6FA5", "#6B8E55", "#9B5DE5", "#C46D5E", "#3D7A80", "#B07D3C", "#6E5A7E"]
+        working_members = copy.deepcopy(members)
+        ts_ms = int(time.time() * 1000)
+        created_ids = [f"familiar-{ts_ms}-{idx}-{secrets.token_hex(2)}" for idx in range(len(cleaned_entries))]
+
+        def _is_slot_occupied(cx, cy):
+            return any(abs(m.get("x", 0) - cx) < 210 and abs(m.get("y", 0) - cy) < 85 for m in working_members)
+
+        def _find_free_slot(base_x, row_y, direction="right"):
+            if not _is_slot_occupied(base_x, row_y):
+                return base_x
+            for step in range(1, 120):
+                if direction == "left":
+                    cand = base_x - step * 295
+                    if not _is_slot_occupied(cand, row_y):
+                        return cand
+                elif direction == "right":
+                    cand = base_x + step * 295
+                    if not _is_slot_occupied(cand, row_y):
+                        return cand
+                else:
+                    cand_r = base_x + step * 295
+                    if not _is_slot_occupied(cand_r, row_y):
+                        return cand_r
+                    cand_l = base_x - step * 295
+                    if not _is_slot_occupied(cand_l, row_y):
+                        return cand_l
+            return base_x
+
+        ref_x = round(float(ref_member.get("x", 1400)))
+        ref_y = round(float(ref_member.get("y", 110)))
+        count = len(cleaned_entries)
+        span = (count - 1) * 295
+        step_dir = "right"
+        if relation == "children":
+            co_p = find_member(data, co_parent_id) if co_parent_id else None
+            parent_xs = [ref_x]
+            if co_p:
+                parent_xs.append(round(float(co_p.get("x", ref_x))))
+            p_center = sum(parent_xs) / len(parent_xs)
+            by_id_curr = {m["id"]: m for m in members if m.get("id")}
+            tree_axis_x = None
+            for m_curr in members:
+                if str(m_curr.get("branch") or "").strip().lower() != "paterna":
+                    continue
+                for pr in get_member_partnerships(m_curr):
+                    sp = by_id_curr.get(pr.get("partnerId"))
+                    if sp and str(sp.get("branch") or "").strip().lower() == "materna":
+                        tree_axis_x = (float(m_curr.get("x", 0)) + float(sp.get("x", 0))) / 2
+                        break
+                if tree_axis_x is not None:
+                    break
+            if tree_axis_x is None:
+                tree_axis_x = (sum(float(m.get("x", 0)) for m in members) / len(members)) if members else ref_x
+            base_y = ref_y + 270
+            if p_center < tree_axis_x - 60:
+                slot_dir = "left"
+                step_dir = "right"
+                start_x = max(parent_xs) - (count - 1) * 295
+            elif p_center > tree_axis_x + 60:
+                slot_dir = "right"
+                step_dir = "right"
+                start_x = min(parent_xs)
+            else:
+                slot_dir = "left" if target_branch == "paterna" else "right"
+                step_dir = "right"
+                start_x = round(p_center - span / 2)
+        elif relation == "parents":
+            base_y = ref_y - 270
+            start_x = round(ref_x - span / 2)
+            slot_dir = "left" if target_branch == "paterna" else "right"
+        elif relation == "siblings":
+            base_y = ref_y
+            slot_dir = "left" if target_branch == "paterna" else "right"
+            step_dir = slot_dir
+            start_x = ref_x - 295 if slot_dir == "left" else ref_x + 295
+        else:
+            base_y = ref_y
+            slot_dir = "left" if ref_branch == "paterna" else "right"
+            step_dir = slot_dir
+            start_x = ref_x - 295 if slot_dir == "left" else ref_x + 295
+
+        existing_ref_sibs = list(dict.fromkeys(str(s).strip() for s in (ref_member.get("siblingIds") or []) if str(s).strip()))
+        existing_ref_parts = get_member_partnerships(ref_member)
+        next_part_order = max((int(p.get("order") or 1) for p in existing_ref_parts), default=0) + 1
+
+        batch_child_xs = None
+        if relation == "children":
+            reserved_xs = []
+
+            def _is_batch_slot_free(cx):
+                return (not _is_slot_occupied(cx, base_y)) and all(abs(rx - cx) >= 210 for rx in reserved_xs)
+
+            if p_center < tree_axis_x - 60:
+                anchor_x = max(parent_xs)
+                for step in range(count + 240):
+                    cand = anchor_x - step * 295
+                    if _is_batch_slot_free(cand):
+                        reserved_xs.append(cand)
+                        if len(reserved_xs) >= count:
+                            break
+            else:
+                for k in range(count):
+                    desired_k = start_x + k * 295
+                    chosen_k = desired_k
+                    if not _is_batch_slot_free(desired_k):
+                        for step in range(1, 120):
+                            cand = desired_k - step * 295 if slot_dir == "left" else desired_k + step * 295
+                            if _is_batch_slot_free(cand):
+                                chosen_k = cand
+                                break
+                    reserved_xs.append(chosen_k)
+            reserved_xs.sort()
+            batch_child_xs = reserved_xs
+
+        for idx, entry in enumerate(cleaned_entries):
+            new_id = created_ids[idx]
+            full_name = entry["name"]
+            birth_year = entry["birthYear"]
+            words = full_name.split()
+            initials = (words[0][0] + words[-1][0]).upper() if len(words) >= 2 else (full_name[:2].upper() or "FF")
+            if batch_child_xs is not None and idx < len(batch_child_xs):
+                pos_x = batch_child_xs[idx]
+            else:
+                desired_x = start_x - idx * 295 if step_dir == "left" else start_x + idx * 295
+                pos_x = _find_free_slot(desired_x, base_y, slot_dir)
+
+            new_member = {
+                "id": new_id,
+                "name": full_name,
+                "nickname": words[0] if words else full_name,
+                "role": default_role,
+                "generation": target_gen,
+                "branch": target_branch,
+                "birthYear": birth_year,
+                "deathYear": "Presente",
+                "birthPlace": "Argentina",
+                "occupation": "Integrante de la familia",
+                "x": round(pos_x),
+                "y": round(base_y),
+                "spouseId": None,
+                "partnerships": [],
+                "parentIds": [],
+                "siblingIds": [],
+                "avatarColor": palette[idx % len(palette)],
+                "avatarInitials": initials,
+                "avatarUrl": None,
+                "bioAudioUrl": None,
+                "bioAudioTitle": None,
+                "bioAudioSizeKB": None,
+                "voiceProfile": {
+                    "pitch": 1.0,
+                    "rate": 0.94,
+                    "espeakVoice": "es-419+m1",
+                    "espeakSpeed": 140,
+                    "espeakPitch": 46,
+                    "label": f"Voz en español de {full_name}",
+                    "sampleSource": "Síntesis de voz familiar en español",
+                },
+                "bio": "",
+                "milestones": [{"year": birth_year, "event": "Nace en Argentina."}] if birth_year else [],
+                "letters": [],
+                "photos": [],
+                "videos": [],
+            }
+            children_ids = []
+            if relation == "children":
+                new_member["parentIds"] = [ref_id] + ([co_parent_id] if co_parent_id else [])
+            elif relation == "siblings":
+                new_member["parentIds"] = list(existing_ref_parents)[:2]
+                new_member["siblingIds"] = [
+                    sid for sid in ([ref_id] + existing_ref_sibs + created_ids) if sid != new_id
+                ]
+            elif relation == "parents":
+                children_ids = [ref_id]
+            elif relation == "partners":
+                new_member["partnerships"] = [
+                    {
+                        "partnerId": ref_id,
+                        "order": next_part_order + idx,
+                        "status": "current",
+                        "period": "",
+                    }
+                ]
+
+            rel_err = validate_family_relations(working_members, new_member, children_ids)
+            if rel_err:
+                return self._send_json(
+                    {"ok": False, "error": f"Fila {idx + 1} ({full_name}): {rel_err}"},
+                    400,
+                )
+            sync_member_into_tree(working_members, new_member, children_ids)
+
+        data["members"] = working_members
+        rel_labels = {
+            "children": "hijos/as",
+            "siblings": "hermanos/as",
+            "parents": "padres/madres",
+            "partners": "parejas",
+        }
+        ref_gen_val = (data.get("metadata") or {}).get("referenceGeneration", 1)
+        gen_label = get_generation_label(target_gen, ref_gen_val)
+        add_history_entry(
+            data,
+            user_email,
+            "member_added",
+            f"Carga masiva: agregó {len(created_ids)} {rel_labels[relation]} de {ref_member.get('name')} ({gen_label})",
+            ", ".join(e["name"] for e in cleaned_entries[:12]) + ("…" if len(cleaned_entries) > 12 else ""),
+        )
+        save_family_data(data, tree_id)
+        sanitized = sanitize_public_family_data(data, user_email)
+        return self._send_json(
+            {
+                "ok": True,
+                "count": len(created_ids),
+                "createdIds": created_ids,
+                "members": sanitized.get("members", working_members),
                 "historyLog": sanitized.get("historyLog", []),
             }
         )
