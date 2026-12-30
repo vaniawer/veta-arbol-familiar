@@ -2938,7 +2938,8 @@ body[data-canvas-theme="custom"] .gen-tag {
 
 .bulk-sheet-scroll {
   max-height: 240px;
-  overflow-y: auto;
+  overflow: auto;
+  container-type: inline-size;
 }
 
 .bulk-sheet-table {
@@ -3032,4 +3033,121 @@ body[data-canvas-theme="custom"] .gen-tag {
 .bulk-row-del-btn:hover {
   background: light-dark(#fde8e8, #4d2222);
   color: light-dark(#9e2a22, #fca5a5);
+}
+
+@media (max-width: 768px) {
+  .bulk-sheet-scroll {
+    max-height: 46dvh;
+  }
+}
+
+@container (width < 520px) {
+  #modal-bulk-import .bulk-sheet-table,
+  #modal-bulk-import .bulk-sheet-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  #modal-bulk-import .bulk-sheet-table thead {
+    display: none;
+  }
+
+  #modal-bulk-import .bulk-sheet-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    background: var(--bg-elevated);
+  }
+
+  #modal-bulk-import .bulk-sheet-table tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px 8px;
+    padding: 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    background: var(--bg-surface);
+  }
+
+  #modal-bulk-import .bulk-sheet-table td {
+    border: none;
+    background: transparent;
+    padding: 0;
+  }
+
+  #modal-bulk-import .bulk-sheet-table .bulk-col-idx {
+    grid-column: 1;
+    width: auto;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink-secondary);
+    display: flex;
+    align-items: center;
+    background: transparent;
+  }
+
+  #modal-bulk-import .bulk-sheet-table .bulk-col-idx::before {
+    content: "Persona #";
+  }
+
+  #modal-bulk-import .bulk-sheet-table .bulk-col-act {
+    grid-column: 2;
+    width: auto;
+    background: transparent;
+  }
+
+  #modal-bulk-import .bulk-row-del-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    border: 1px solid var(--border-soft);
+  }
+
+  #modal-bulk-import .bulk-sheet-table td:nth-child(2),
+  #modal-bulk-import .bulk-sheet-table td:nth-child(3),
+  #modal-bulk-import .bulk-sheet-table td:nth-child(4) {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    width: auto;
+  }
+
+  #modal-bulk-import .bulk-sheet-table td:nth-child(2)::before {
+    content: "Nombre";
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink-secondary);
+  }
+
+  #modal-bulk-import .bulk-sheet-table td:nth-child(3)::before {
+    content: "Apellido";
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink-secondary);
+  }
+
+  #modal-bulk-import .bulk-sheet-table td:nth-child(4)::before {
+    content: "Nacimiento (opcional)";
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink-secondary);
+  }
+
+  #modal-bulk-import .bulk-cell-input {
+    min-height: 40px;
+    height: 40px;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: var(--bg-elevated);
+    padding: 8px 10px;
+    font-size: 16px;
+  }
+
+  #modal-bulk-import .bulk-sheet-row-err .bulk-col-idx {
+    background: transparent;
+    color: light-dark(#9e2a22, #fca5a5);
+  }
 }

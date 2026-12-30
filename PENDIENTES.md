@@ -552,6 +552,8 @@ Modernización quirúrgica en **2 fases** integrada sobre `post-tailscale` (`f17
 - **Modo oscuro real de toda la interfaz (`public/index.html`, `public/styles.css`, `public/app.js`, `server.py`, `test_server.py`):**
   - Se declaró `<meta name="color-scheme" content="light dark" />` y `:root { color-scheme: light dark; accent-color: var(--accent-warm); }` con tokens `light-dark()` y fallback `@media (prefers-color-scheme: dark)` + sincronización por `:has(> head > meta[name="color-scheme"]...)` y `[data-color-scheme]`.
   - Se añadió el modo `"system"` (**Auto**) como valor por defecto en backend y frontend (`get_user_theme()`, `set_user_theme()`, `applyCanvasTheme()`), adaptando tarjetas, barra superior, cajones, modales (incluida la tabla de carga masiva `#modal-bulk-import`), inputs y utilidades locales al esquema activo (conservando tinta oscura legible en las hojas vintage `.paper-sheet`).
+- **Tabla de carga masiva responsiva en móvil (`public/styles.css`, `public/index.html`, `public/sw.js`):**
+  - Se aplicó el patrón **`responsive-table`** con `@container (width < 520px)` sobre `.bulk-sheet-scroll` (`tabindex="0" role="region"`) para transformar cada fila de `#bulk-sheet-table` en una tarjeta apilada cómoda en pantallas angostas (sin scroll horizontal ni campos recortados, inputs de `40px` y fuente `16px`), manteniendo la tabla clásica en escritorio.
 - **Formulario semántico de acceso por Código/PIN (`public/index.html`, `public/app.js`):**
   - Se convirtió `#auth-panel-code` en `<form novalidate>` con `type="submit"`, `autocomplete="name"`, `autocomplete="one-time-code"`, `autocorrect="off"`, `spellcheck="false"` y `enterkeyhint`, permitiendo ingresar directamente pulsando `Enter`.
 - **Rendimiento CSS/Medios, Service Worker y resolución de `legacy-scan` (`public/styles.css`, `public/app.js`, `public/sw.js`):**
@@ -572,9 +574,9 @@ Modernización quirúrgica en **2 fases** integrada sobre `post-tailscale` (`f17
 - **Seguridad Web: SRI verificada y cabeceras HTTP modernas (`public/app.js`, `server.py`, `public/sw.js`, `test_server.py`):**
   - Se fijó `tesseract.js@5.1.1` y se añadieron hashes reales `integrity="sha384-..."` + `crossOrigin="anonymous"` a Leaflet `1.9.4` (CSS/JS) y Tesseract `5.1.1` (sin SRI en `accounts.google.com/gsi/client` por ser un recurso dinámico no versionado).
   - En `server.py` se agregaron `Cross-Origin-Opener-Policy: same-origin-allow-popups`, `Permissions-Policy: camera=(), geolocation=(), microphone=(self)`, `Content-Security-Policy` aplicada para `object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`, `Content-Security-Policy-Report-Only` completa (0 violaciones en pruebas Playwright), y `Clear-Site-Data: "cookies", "storage"` en `POST /api/session/logout`.
-  - Caché PWA actualizada a `arbol-familiar-v28` y prueba unitaria `test_modern_web_security_headers_and_logout_clear_site_data`.
+  - Caché PWA actualizada a `arbol-familiar-v29` y prueba unitaria `test_modern_web_security_headers_and_logout_clear_site_data`.
 
 ### Decisiones de Alcance (Filtro Ponytail `full`)
 - **Descartado intencionalmente por sobre-ingeniería (YAGNI):** reescribir `public/app.js` en framework/Web Components o agregar bundler/Vite, reemplazar las plantillas `innerHTML` ya escapadas con `escapeHTML()` por `setHTML()` + DOMPurify, y reimplementar los cajones laterales con polyfills de Popover/Anchor Positioning o `scroll-snap` + `animation-timeline`.
 - **Archivos involucrados:**
-  - `public/index.html`, `public/styles.css`, `public/app.js`, `public/sw.js` (`v28`), `server.py`, `test_server.py`, `PENDIENTES.md`
+  - `public/index.html`, `public/styles.css`, `public/app.js`, `public/sw.js` (`v29`), `server.py`, `test_server.py`, `PENDIENTES.md`
