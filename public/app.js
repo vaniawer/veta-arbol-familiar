@@ -153,6 +153,7 @@ const GENERATION_OFFSET_LABELS = {
 
 document.addEventListener("DOMContentLoaded", async () => {
   registerServiceWorker();
+  setupNativeDialogsFallback();
   setupAuthEvents();
   setupSidebarAndToolbarEvents();
   setupCanvasThemeUI();
@@ -205,6 +206,111 @@ function escapeHTML(val) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function openModalDialog(elOrId) {
+  const el = typeof elOrId === "string" ? document.getElementById(elOrId) : elOrId;
+  if (!el) return;
+  if (typeof HTMLDialogElement !== "undefined" && el instanceof HTMLDialogElement) {
+    if (!el.open) el.showModal();
+  } else {
+    el.classList.remove("hidden");
+  }
+}
+
+function closeModalDialog(elOrId) {
+  const el = typeof elOrId === "string" ? document.getElementById(elOrId) : elOrId;
+  if (!el) return;
+  if (typeof HTMLDialogElement !== "undefined" && el instanceof HTMLDialogElement) {
+    if (el.open) el.close();
+  } else {
+    el.classList.add("hidden");
+  }
+}
+
+function setupNativeDialogsFallback() {
+  // Fallback oficial para navegadores sin <dialog closedby="any"> (p. ej. Safari)
+  if (typeof HTMLDialogElement === "undefined" || "closedBy" in HTMLDialogElement.prototype) return;
+  const isOutside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  document.querySelectorAll('dialog[closedby="any"]').forEach((dialog) => {
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", (e) => {
+      pressedOutside = isOutside(e, dialog);
+    });
+    dialog.addEventListener("pointerup", (e) => {
+      if (pressedOutside && isOutside(e, dialog)) dialog.close();
+      pressedOutside = false;
+    });
+  });
+}
+
+function openConfirmOrPromptDialog(opts = {}) {
+  const dialog = document.getElementById("modal-confirm-prompt");
+  const titleEl = document.getElementById("confirm-prompt-title");
+  const msgEl = document.getElementById("confirm-prompt-msg");
+  const inputWrap = document.getElementById("confirm-prompt-input-wrap");
+  const labelEl = document.getElementById("confirm-prompt-label");
+  const inputEl = document.getElementById("confirm-prompt-input");
+  const cancelBtn = document.getElementById("btn-confirm-prompt-cancel");
+  const okBtn = document.getElementById("btn-confirm-prompt-ok");
+
+  const isPrompt = Boolean(opts.isPrompt);
+  if (titleEl) titleEl.textContent = opts.title || (isPrompt ? "Ingresar dato" : "Confirmar acción");
+  if (msgEl) msgEl.textContent = opts.message || "";
+  if (cancelBtn) cancelBtn.textContent = opts.cancelText || "Cancelar";
+  if (okBtn) {
+    okBtn.textContent = opts.confirmText || (isPrompt ? "Guardar" : "Confirmar");
+    okBtn.classList.toggle("btn-danger", Boolean(opts.danger));
+    okBtn.classList.toggle("btn-primary", !opts.danger);
+  }
+  if (inputWrap && inputEl) {
+    inputWrap.classList.toggle("hidden", !isPrompt);
+    inputEl.disabled = !isPrompt;
+    if (isPrompt) {
+      if (labelEl) labelEl.textContent = opts.label || "Detalle:";
+      inputEl.type = opts.inputType || "text";
+      inputEl.value = opts.defaultValue ?? "";
+      inputEl.placeholder = opts.placeholder || "";
+    } else {
+      inputEl.type = "text";
+      inputEl.value = "";
+      inputEl.placeholder = "";
+    }
+  }
+
+  return new Promise((resolve) => {
+    const onClose = () => {
+      const rv = dialog.returnValue;
+      dialog.returnValue = "";
+      if (rv !== "confirm") {
+        resolve(isPrompt ? null : false);
+        return;
+      }
+      resolve(isPrompt ? String(inputEl?.value ?? "") : true);
+    };
+    dialog.addEventListener("close", onClose, { once: true });
+    dialog.returnValue = "";
+    openModalDialog(dialog);
+    if (isPrompt && inputEl) {
+      requestAnimationFrame(() => {
+        inputEl.focus();
+        inputEl.select();
+      });
+    } else if (opts.danger && cancelBtn) {
+      requestAnimationFrame(() => cancelBtn.focus());
+    }
+  });
+}
+
+function askConfirmDialog(opts) {
+  return openConfirmOrPromptDialog({ ...opts, isPrompt: false });
+}
+
+function askPromptDialog(opts) {
+  return openConfirmOrPromptDialog({ ...opts, isPrompt: true });
 }
 
 function getMemberVoiceConfig(member) {
@@ -562,7 +668,7 @@ function renderSidebarRoleSwitcher() {
   const sidebarSwitcher = document.getElementById("sidebar-role-switcher");
   if (!sidebarSwitcher) return;
   if (!state.demoLoginEnabled) {
-    sidebarSwitcher.innerHTML = "";
+    sidebarSwitcher.replaceChildren();
     return;
   }
   const meta = getMetadata();
@@ -888,7 +994,7 @@ function renderGenerationBands() {
    ========================================================================== */
 function renderPortraitSVG(member) {
   if (member && member.avatarUrl) {
-    return `<img src="${escapeHTML(member.avatarUrl)}" alt="${escapeHTML(member.name)}" class="w-full h-full object-cover rounded-full block" />`;
+    return `<img src="${escapeHTML(member.avatarUrl)}" alt="${escapeHTML(member.name)}" loading="lazy" decoding="async" class="w-full h-full object-cover rounded-full block" />`;
   }
   const bg = escapeHTML(member.avatarColor || "#8C5A3C");
   const initials = escapeHTML(member.avatarInitials || (member.name || "").slice(0, 2).toUpperCase());
@@ -948,7 +1054,7 @@ function matchesFilter(member) {
 
 function renderNodes() {
   const layer = document.getElementById("nodes-layer");
-  layer.innerHTML = "";
+  layer.replaceChildren();
 
   const byId = Object.fromEntries(state.members.map((m) => [m.id, m]));
   const pendingDeleteIds = new Set(
@@ -1257,7 +1363,7 @@ function setupCanvasInteractions() {
   // 1) Eventos Pointer (unificados para táctil y mouse - Punto 4 fix propagación)
   viewport.addEventListener("pointerdown", (e) => {
     if (state.isPinching) return;
-    if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
+    if (document.querySelector("dialog[open]")) return;
     if (
       e.target.closest(".canvas-hud-bottom") ||
       e.target.closest(".minimap-card") ||
@@ -1794,7 +1900,7 @@ function renderFamilyRelationshipChips(member) {
   const byId = Object.fromEntries(state.members.map((m) => [m.id, m]));
   const chips = [];
 
-  const partnerships = [...getMemberPartnerships(member)].sort(
+  const partnerships = getMemberPartnerships(member).toSorted(
     (a, b) => (a.order || 1) - (b.order || 1)
   );
   const hasMultipleNupcias = partnerships.length > 1;
@@ -1950,7 +2056,7 @@ function renderMemberLetters(member) {
 
         const scanImgHTML = letter.scanImageUrl
           ? `<div style="margin-bottom:10px;border-radius:8px;overflow:hidden;border:1px solid #cbbba4;">
-               <img src="${escapeHTML(letter.scanImageUrl)}" alt="${escapeHTML(letter.title)}" style="width:100%;max-height:220px;object-fit:cover;display:block;" />
+               <img src="${escapeHTML(letter.scanImageUrl)}" alt="${escapeHTML(letter.title)}" loading="lazy" decoding="async" style="width:100%;max-height:220px;object-fit:cover;display:block;" />
              </div>`
           : "";
 
@@ -2380,7 +2486,7 @@ function renderMemberPhotos(member) {
       photos
         .map((ph) => {
           const visualContent = ph.imageUrl
-            ? `<img src="${escapeHTML(ph.imageUrl)}" alt="${escapeHTML(ph.title)}" style="width:100%;height:100%;object-fit:cover;display:block;" />`
+            ? `<img src="${escapeHTML(ph.imageUrl)}" alt="${escapeHTML(ph.title)}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;display:block;" />`
             : renderVintagePhotoSVG(ph, member);
 
           const pendingPhotoReq = findPendingMediaApproval(member.id, "photo", ph.id);
@@ -2558,7 +2664,7 @@ function openPhotoLightbox(memberId, photoId, openEditor = false) {
   document.getElementById("btn-lightbox-download")?.classList.toggle("hidden", !googleOk);
   document.getElementById("lightbox-google-only-hint")?.classList.toggle("hidden", googleOk);
 
-  modal.classList.remove("hidden");
+  openModalDialog(modal);
 
   const imgEl = mediaWrap.querySelector("img");
   const applyInitialFit = () => {
@@ -2578,7 +2684,11 @@ function setupPhotoLightbox() {
   const editForm = document.getElementById("form-edit-photo");
   if (!modal) return;
 
-  document.getElementById("btn-close-photo-lightbox")?.addEventListener("click", () => modal.classList.add("hidden"));
+  document.getElementById("btn-close-photo-lightbox")?.addEventListener("click", () => closeModalDialog(modal));
+  modal.addEventListener("close", () => {
+    state.lightbox.dragging = false;
+    stage?.classList.remove("is-dragging");
+  });
   document.getElementById("btn-lightbox-zoom-in")?.addEventListener("click", () => updateLightboxZoom(state.lightbox.scale + 0.4));
   document.getElementById("btn-lightbox-zoom-out")?.addEventListener("click", () => updateLightboxZoom(state.lightbox.scale - 0.4));
   document.getElementById("btn-lightbox-zoom-reset")?.addEventListener("click", () => updateLightboxZoom(1));
@@ -2637,7 +2747,7 @@ function setupPhotoLightbox() {
     const photo = member?.photos?.find((p) => p.id === state.lightbox.photoId);
     if (!member || !photo) return;
     const done = await requestOrExecuteMediaDeletion(member, "photo", photo.id, photo.title || "Fotografía");
-    if (done) modal.classList.add("hidden");
+    if (done) closeModalDialog(modal);
   });
 
   document.getElementById("btn-lightbox-edit-info")?.addEventListener("click", () => {
@@ -2650,7 +2760,7 @@ function setupPhotoLightbox() {
         editForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     } else {
-      modal.classList.add("hidden");
+      closeModalDialog(modal);
       openSubmitCommentModal(member.id, {
         category: "Información de fotografía",
         prefill: `Sobre la fotografía "${photo.title}" (${photo.year || ""}): `
@@ -2921,10 +3031,15 @@ function renderMemberVideos(member) {
       const videoId = btn.dataset.migrateYt;
       const vid = videos.find((v) => v.id === videoId);
       if (!vid) return;
-      const ytInput = window.prompt(
-        `🔗 Enlazar "${vid.title}" a YouTube (Oculto) o Google Drive para liberar espacio en el servidor.\n\nPegá el enlace de YouTube o de Google Drive (archivo compartido):`,
-        ""
-      );
+      const ytInput = await askPromptDialog({
+        title: "🔗 Enlazar video externo",
+        message: `Enlazar "${vid.title}" a YouTube (Oculto) o Google Drive para liberar espacio en el servidor.`,
+        label: "Enlace de YouTube o Google Drive (archivo compartido):",
+        defaultValue: "",
+        placeholder: "https://youtu.be/... o https://drive.google.com/file/d/...",
+        inputType: "url",
+        confirmText: "Enlazar video"
+      });
       if (ytInput === null) return;
       const json = await apiPost("/api/family/migrate-video-youtube", {
         memberId: member.id,
@@ -3212,7 +3327,7 @@ function openLinkTreeModal(member) {
   document.getElementById("link-tree-member-label").textContent = `Vincular a ${member.name} con otro árbol familiar:`;
   select.innerHTML = others.map((t) => `<option value="${escapeHTML(t.id)}">🌳 ${escapeHTML(t.name)}</option>`).join("");
   document.getElementById("link-tree-note").value = "";
-  modal.classList.remove("hidden");
+  openModalDialog(modal);
 }
 
 function setupMultiTreeUI() {
@@ -3272,10 +3387,10 @@ function setupMultiTreeUI() {
       }
     }
 
-    newTreeModal?.classList.remove("hidden");
+    openModalDialog(newTreeModal);
   });
-  document.getElementById("btn-close-new-tree")?.addEventListener("click", () => newTreeModal?.classList.add("hidden"));
-  document.getElementById("btn-cancel-new-tree")?.addEventListener("click", () => newTreeModal?.classList.add("hidden"));
+  document.getElementById("btn-close-new-tree")?.addEventListener("click", () => closeModalDialog(newTreeModal));
+  document.getElementById("btn-cancel-new-tree")?.addEventListener("click", () => closeModalDialog(newTreeModal));
 
   newTreeForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -3298,22 +3413,22 @@ function setupMultiTreeUI() {
     if (!json.ok) return;
 
     if (json.status === "pending_approval") {
-      newTreeModal?.classList.add("hidden");
+      closeModalDialog(newTreeModal);
       await fetchTreesList();
       showToast("📩 Solicitud enviada al Propietario del servidor para su aprobación.");
       return;
     }
 
     if (!json.tree) return;
-    newTreeModal?.classList.add("hidden");
+    closeModalDialog(newTreeModal);
     await switchToTree(json.tree.id, "", true);
     showToast(`🌳 Árbol '${json.tree.name}' creado correctamente`);
   });
 
   const linkModal = document.getElementById("modal-link-tree");
   const linkForm = document.getElementById("form-link-tree");
-  document.getElementById("btn-close-link-tree")?.addEventListener("click", () => linkModal?.classList.add("hidden"));
-  document.getElementById("btn-cancel-link-tree")?.addEventListener("click", () => linkModal?.classList.add("hidden"));
+  document.getElementById("btn-close-link-tree")?.addEventListener("click", () => closeModalDialog(linkModal));
+  document.getElementById("btn-cancel-link-tree")?.addEventListener("click", () => closeModalDialog(linkModal));
 
   linkForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -3327,7 +3442,7 @@ function setupMultiTreeUI() {
 
     if (json.members) state.members = json.members;
     if (json.historyLog) state.historyLog = json.historyLog;
-    linkModal?.classList.add("hidden");
+    closeModalDialog(linkModal);
     renderAll();
     if (state.selectedMemberId === memberId) openMemberDrawer(memberId);
     showToast("🔗 Árbol familiar vinculado correctamente");
@@ -3343,12 +3458,13 @@ function getThemeStorageKey(userEmail = state.currentUserEmail) {
 }
 
 function applyCanvasTheme(themeObj) {
-  const mode = ["light", "dark", "custom"].includes(themeObj?.mode) ? themeObj.mode : "light";
+  const mode = ["system", "light", "dark", "custom"].includes(themeObj?.mode) ? themeObj.mode : "system";
   const customColor = /^#[0-9a-fA-F]{6}$/.test(String(themeObj?.customColor || ""))
     ? String(themeObj.customColor).toLowerCase()
     : "#f4efe6";
   state.canvasTheme = { mode, customColor };
 
+  const metaScheme = document.querySelector('meta[name="color-scheme"]');
   document.body.setAttribute("data-canvas-theme", mode);
   if (mode === "custom") {
     const r = parseInt(customColor.slice(1, 3), 16);
@@ -3356,12 +3472,22 @@ function applyCanvasTheme(themeObj) {
     const b = parseInt(customColor.slice(5, 7), 16);
     const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
     const isDarkCustom = lum < 0.52;
+    const resolvedScheme = isDarkCustom ? "dark" : "light";
+    if (metaScheme) metaScheme.content = resolvedScheme;
+    document.documentElement.dataset.colorScheme = resolvedScheme;
     document.body.style.setProperty("--custom-canvas-bg", customColor);
     document.body.style.setProperty("--custom-canvas-dot", isDarkCustom ? "rgba(255,255,255,0.22)" : "rgba(37,30,25,0.22)");
     document.body.style.setProperty("--custom-band-bg", isDarkCustom ? "rgba(25,20,17,0.75)" : "rgba(255,253,249,0.82)");
     document.body.style.setProperty("--custom-band-border", isDarkCustom ? "rgba(255,255,255,0.25)" : "rgba(37,30,25,0.22)");
     document.body.style.setProperty("--custom-band-ink", isDarkCustom ? "#f4efe6" : "#251e19");
   } else {
+    if (mode === "system") {
+      if (metaScheme) metaScheme.content = "light dark";
+      delete document.documentElement.dataset.colorScheme;
+    } else {
+      if (metaScheme) metaScheme.content = mode;
+      document.documentElement.dataset.colorScheme = mode;
+    }
     document.body.style.removeProperty("--custom-canvas-bg");
     document.body.style.removeProperty("--custom-canvas-dot");
     document.body.style.removeProperty("--custom-band-bg");
@@ -3386,7 +3512,7 @@ function loadCanvasThemeForCurrentUser(serverTheme = null) {
     const raw = localStorage.getItem(getThemeStorageKey());
     if (raw) localTheme = JSON.parse(raw);
   } catch (_) {}
-  const chosen = serverTheme && serverTheme.mode ? serverTheme : localTheme || { mode: "light", customColor: "#f4efe6" };
+  const chosen = serverTheme && serverTheme.mode ? serverTheme : localTheme || { mode: "system", customColor: "#f4efe6" };
   applyCanvasTheme(chosen);
   try {
     localStorage.setItem(getThemeStorageKey(), JSON.stringify(state.canvasTheme));
@@ -3406,10 +3532,17 @@ async function saveCanvasTheme(mode, customColor = state.canvasTheme.customColor
 function setupCanvasThemeUI() {
   document.querySelectorAll("[data-canvas-theme-btn]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const nextMode = btn.dataset.canvasThemeBtn || "light";
+      const nextMode = btn.dataset.canvasThemeBtn || "system";
       saveCanvasTheme(nextMode, state.canvasTheme.customColor);
-      const label = nextMode === "dark" ? "Oscuro" : nextMode === "custom" ? "Personalizado" : "Claro";
-      showToast(`🎨 Tema del lienzo: ${label} (solo para tu usuario)`);
+      const label =
+        nextMode === "dark"
+          ? "Oscuro"
+          : nextMode === "light"
+          ? "Claro"
+          : nextMode === "custom"
+          ? "Personalizado"
+          : "Automático (Sistema)";
+      showToast(`🎨 Tema visual: ${label} (solo para tu usuario)`);
     });
   });
 
@@ -3515,7 +3648,7 @@ async function mountGoogleSignInButton() {
       client_id: state.googleClientId,
       callback: handleGoogleCredentialResponse
     });
-    container.innerHTML = "";
+    container.replaceChildren();
     window.google.accounts.id.renderButton(container, {
       theme: "outline",
       size: "large",
@@ -3561,7 +3694,7 @@ async function initSessionAndLoadTree() {
       const contacts = Array.isArray(json.ownerContacts) ? json.ownerContacts : [];
       if (contacts.length === 0) {
         contactSec.classList.add("hidden");
-        contactLinksEl.innerHTML = "";
+        contactLinksEl.replaceChildren();
       } else {
         const iconFor = (t) => (t === "email" ? "✉️" : t === "telegram" ? "✈️" : "💬");
         contactLinksEl.innerHTML = contacts
@@ -3631,7 +3764,7 @@ async function initSessionAndLoadTree() {
       state.currentUserEmail = "";
       state.currentDisplayName = "";
       state.currentAccessRole = null;
-      applyCanvasTheme({ mode: "light", customColor: "#f4efe6" });
+      applyCanvasTheme({ mode: "system", customColor: "#f4efe6" });
       btnLogout?.classList.add("hidden");
       renderAuthSelectOptions();
       if (state.googleClientId) mountGoogleSignInButton();
@@ -3724,7 +3857,8 @@ function setupAuthEvents() {
     tabGoogle.className = "flex-1 py-1.5 px-2 rounded-md text-xs font-bold text-stone-600";
   });
 
-  document.getElementById("btn-code-login")?.addEventListener("click", async () => {
+  document.getElementById("auth-panel-code")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
     const name = document.getElementById("auth-code-name")?.value.trim() || "Familiar Invitado";
     const code = (document.getElementById("auth-code-pin")?.value || "").trim().toUpperCase();
     const codeErr = document.getElementById("auth-code-error");
@@ -3801,7 +3935,7 @@ function setupAuthEvents() {
     state.pendingApprovals = [];
     state.historyLog = [];
     state.readerComments = [];
-    applyCanvasTheme({ mode: "light", customColor: "#f4efe6" });
+    applyCanvasTheme({ mode: "system", customColor: "#f4efe6" });
     btnLogout.classList.add("hidden");
     renderAll();
     renderAuthSelectOptions();
@@ -3822,6 +3956,12 @@ function setupAuthEvents() {
     renderAuthSelectOptions();
     if (state.googleClientId) mountGoogleSignInButton();
     modal.classList.remove("hidden");
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.authenticated && modal && !modal.classList.contains("hidden")) {
+      modal.classList.add("hidden");
+    }
   });
 
   sidebarSwitcher?.addEventListener("change", async () => {
@@ -4019,7 +4159,7 @@ function setupPermissionsModal() {
       }
     } catch (_) {}
     renderPermissionsModalContent();
-    modal.classList.remove("hidden");
+    openModalDialog(modal);
   });
 
   const formAccessCode = document.getElementById("form-add-access-code");
@@ -4040,7 +4180,7 @@ function setupPermissionsModal() {
     showToast(`🔑 Código ${code} creado (vigencia ${days} días)`);
   });
 
-  btnClose?.addEventListener("click", () => modal.classList.add("hidden"));
+  btnClose?.addEventListener("click", () => closeModalDialog(modal));
 
   quickSwitcher?.addEventListener("change", async () => {
     const res = await switchDemoAccount(quickSwitcher.value);
@@ -4186,7 +4326,14 @@ function renderPermissionsModalContent() {
   coList.querySelectorAll("[data-edit-coeditor]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const oldEmail = btn.dataset.editCoeditor;
-      const newEmailRaw = window.prompt(`Editar dirección de correo del Co-editor (${oldEmail}):`, oldEmail);
+      const newEmailRaw = await askPromptDialog({
+        title: "✏️ Editar correo de Co-editor",
+        message: `Dirección actual: ${oldEmail}`,
+        label: "Nuevo correo electrónico:",
+        defaultValue: oldEmail,
+        inputType: "email",
+        confirmText: "Guardar correo"
+      });
       if (!newEmailRaw) return;
       const newEmail = newEmailRaw.trim().toLowerCase();
       if (!newEmail || newEmail === oldEmail.toLowerCase()) return;
@@ -4241,7 +4388,14 @@ function renderPermissionsModalContent() {
   vwList.querySelectorAll("[data-edit-viewer]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const oldEmail = btn.dataset.editViewer;
-      const newEmailRaw = window.prompt(`Editar dirección de correo del Lector (${oldEmail}):`, oldEmail);
+      const newEmailRaw = await askPromptDialog({
+        title: "✏️ Editar correo de Lector",
+        message: `Dirección actual: ${oldEmail}`,
+        label: "Nuevo correo electrónico:",
+        defaultValue: oldEmail,
+        inputType: "email",
+        confirmText: "Guardar correo"
+      });
       if (!newEmailRaw) return;
       const newEmail = newEmailRaw.trim().toLowerCase();
       if (!newEmail || newEmail === oldEmail.toLowerCase()) return;
@@ -4343,10 +4497,10 @@ function setupApprovalsModal() {
     }
     closeSidebarMenu();
     renderApprovalsModalContent();
-    modal.classList.remove("hidden");
+    openModalDialog(modal);
   });
 
-  btnClose?.addEventListener("click", () => modal.classList.add("hidden"));
+  btnClose?.addEventListener("click", () => closeModalDialog(modal));
 }
 
 async function requestOrExecuteMemberDeletion(member) {
@@ -4356,16 +4510,22 @@ async function requestOrExecuteMemberDeletion(member) {
   }
 
   if (isCurrentUserOwner()) {
-    const ok = window.confirm(
-      `👑 Como Propietario Único, ¿confirmas eliminar definitivamente a ${member.name} (${member.role}) del árbol?`
-    );
+    const ok = await askConfirmDialog({
+      title: "🗑️ Eliminar familiar",
+      message: `👑 Como Propietario Único, ¿confirmás eliminar definitivamente a ${member.name} (${member.role}) del árbol?`,
+      confirmText: "Eliminar definitivamente",
+      danger: true
+    });
     if (!ok) return;
     await sendDeleteMemberRequest(member, "Eliminación directa por el propietario");
   } else {
-    const reason = window.prompt(
-      `✍️ Como Co-editor, eliminar a un familiar requiere la aprobación final del Propietario (${getMetadata().ownerEmail}).\n\nIndica el motivo para enviar la solicitud:`,
-      "Cargado por duplicado / Corregir rama"
-    );
+    const reason = await askPromptDialog({
+      title: "⚖️ Solicitar eliminación de familiar",
+      message: `✍️ Como Co-editor, eliminar a ${member.name} requiere la aprobación final del Propietario (${getMetadata().ownerEmail}).`,
+      label: "Motivo de la solicitud:",
+      defaultValue: "Cargado por duplicado / Corregir rama",
+      confirmText: "Enviar solicitud"
+    });
     if (reason === null) return;
     await sendDeleteMemberRequest(member, reason.trim() || "Solicitud de co-editor");
   }
@@ -4379,16 +4539,22 @@ async function requestOrExecuteMediaDeletion(member, mediaType, mediaId, mediaLa
 
   let reason = "";
   if (isCurrentUserOwner()) {
-    const ok = window.confirm(
-      `👑 Como Propietario, ¿enviar "${mediaLabel}" de ${member.name} a la Papelera (_papelera/) y quitarlo del árbol?`
-    );
+    const ok = await askConfirmDialog({
+      title: "🗑️ Enviar material a Papelera",
+      message: `👑 Como Propietario, ¿enviar "${mediaLabel}" de ${member.name} a la Papelera (_papelera/) y quitarlo del árbol?`,
+      confirmText: "Enviar a Papelera",
+      danger: true
+    });
     if (!ok) return false;
     reason = "Eliminación directa por el propietario (Papelera)";
   } else {
-    const input = window.prompt(
-      `✍️ Como Co-editor, borrar "${mediaLabel}" requiere decisión final del Propietario (${getMetadata().ownerEmail}).\n\nIndica el motivo:`,
-      "Archivo duplicado o incorrecto"
-    );
+    const input = await askPromptDialog({
+      title: "⚖️ Solicitar eliminación de material",
+      message: `✍️ Como Co-editor, borrar "${mediaLabel}" requiere decisión final del Propietario (${getMetadata().ownerEmail}).`,
+      label: "Motivo de la solicitud:",
+      defaultValue: "Archivo duplicado o incorrecto",
+      confirmText: "Enviar solicitud"
+    });
     if (input === null) return false;
     reason = input.trim() || "Solicitud de co-editor";
   }
@@ -4450,7 +4616,7 @@ function buildApprovalPreviewHTML(req) {
           <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-stone-600">
             <span>${audioUrl && !imgUrl ? "🎙️ Vista previa de audio" : "📄 Vista previa de recuerdo"}</span>${refTag}
           </div>
-          ${imgUrl ? `<img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(req.targetLetterTitle || "Recuerdo")}" class="approval-preview-img" />` : ""}
+          ${imgUrl ? `<img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(req.targetLetterTitle || "Recuerdo")}" loading="lazy" decoding="async" class="approval-preview-img" />` : ""}
           ${audioUrl ? `<audio src="${escapeHTML(audioUrl)}" controls playsinline class="w-full h-9 mt-1"></audio>` : ""}
         </div>
       `;
@@ -4467,7 +4633,7 @@ function buildApprovalPreviewHTML(req) {
         </div>
         ${
           vidUrl
-            ? `<video src="${escapeHTML(vidUrl)}" controls preload="metadata" style="width:100%;max-height:170px;border-radius:6px;background:#000;"></video>`
+            ? `<video src="${escapeHTML(vidUrl)}" controls preload="none" style="width:100%;max-height:170px;border-radius:6px;background:#000;"></video>`
             : `<div class="text-xs text-stone-600">${escapeHTML(vid?.description || req.mediaTitle || "Video")}</div>`
         }
       </div>
@@ -4484,7 +4650,7 @@ function buildApprovalPreviewHTML(req) {
         </div>
         ${
           imgUrl
-            ? `<img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(req.mediaTitle || "Foto")}" class="approval-preview-img" data-preview-lightbox-member="${escapeHTML(req.targetMemberId)}" data-preview-lightbox-photo="${escapeHTML(req.mediaId)}" />`
+            ? `<img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(req.mediaTitle || "Foto")}" loading="lazy" decoding="async" class="approval-preview-img" data-preview-lightbox-member="${escapeHTML(req.targetMemberId)}" data-preview-lightbox-photo="${escapeHTML(req.mediaId)}" />`
             : `<div class="text-xs text-stone-600">${escapeHTML(ph?.caption || req.mediaTitle || "Fotografía")}</div>`
         }
       </div>
@@ -4500,7 +4666,7 @@ function buildApprovalPreviewHTML(req) {
         <div class="flex items-center justify-between gap-2 text-[11px] font-semibold text-stone-600">
           <span>✉️ Vista previa de carta</span>${refBadge}
         </div>
-        ${imgUrl ? `<img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(req.mediaTitle || "Carta")}" class="approval-preview-img" />` : ""}
+        ${imgUrl ? `<img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(req.mediaTitle || "Carta")}" loading="lazy" decoding="async" class="approval-preview-img" />` : ""}
         ${excerpt ? `<div class="text-xs text-stone-700 italic line-clamp-2">“${escapeHTML(excerpt)}”</div>` : ""}
       </div>
     `;
@@ -4688,10 +4854,10 @@ function setupHistoryModal() {
     }
     closeSidebarMenu();
     renderHistoryModalContent();
-    modal.classList.remove("hidden");
+    openModalDialog(modal);
   });
 
-  btnClose?.addEventListener("click", () => modal.classList.add("hidden"));
+  btnClose?.addEventListener("click", () => closeModalDialog(modal));
 
   document.querySelectorAll("#history-filter-pills .pill").forEach((pill) => {
     pill.addEventListener("click", () => {
@@ -4789,7 +4955,9 @@ function loadTesseractScript() {
   if (window.Tesseract) return Promise.resolve(window.Tesseract);
   return new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+    script.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+    script.integrity = "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F";
+    script.crossOrigin = "anonymous";
     script.onload = () => resolve(window.Tesseract);
     script.onerror = () => reject(new Error("No se pudo cargar el módulo Tesseract.js"));
     document.head.appendChild(script);
@@ -5174,8 +5342,9 @@ function setupUploadModal() {
 
   const closeUpload = () => {
     stopAudioRecordingIfActive();
-    modal.classList.add("hidden");
+    closeModalDialog(modal);
   };
+  modal?.addEventListener("close", () => stopAudioRecordingIfActive());
   document.getElementById("btn-close-upload-modal")?.addEventListener("click", closeUpload);
   document.getElementById("btn-cancel-upload")?.addEventListener("click", closeUpload);
 
@@ -5289,7 +5458,7 @@ function renderUploadQueueWidget() {
   if (!widget) return;
   if (!state.uploadQueue || state.uploadQueue.length === 0) {
     widget.classList.add("hidden");
-    widget.innerHTML = "";
+    widget.replaceChildren();
     return;
   }
   widget.classList.remove("hidden");
@@ -5663,7 +5832,7 @@ async function processUploadQueue() {
     state.pendingEnhancedScanUrl = null;
     state.ocrRawText = "";
     if (extVideoInput) extVideoInput.value = "";
-    modal.classList.add("hidden");
+    closeModalDialog(modal);
     form.reset();
 
     state.uploadQueue.push(queueItem);
@@ -5723,7 +5892,7 @@ function openUploadModal(defaultMemberId, defaultType = "photo", presetAudioTarg
   updateUploadModalFields();
   syncOcrCloudControls();
   resetDateFieldMode("btn-toggle-upload-date-mode", "upload-date-input", "upload-date-picker");
-  document.getElementById("modal-upload").classList.remove("hidden");
+  openModalDialog("modal-upload");
 }
 
 function updateUploadModalFields() {
@@ -5793,7 +5962,7 @@ function setupOcrReviewModal() {
   const textarea = document.getElementById("ocr-review-textarea");
   const progressLabel = document.getElementById("ocr-modal-progress");
 
-  btnClose?.addEventListener("click", () => modal.classList.add("hidden"));
+  btnClose?.addEventListener("click", () => closeModalDialog(modal));
 
   btnClean?.addEventListener("click", () => {
     textarea.value = cleanOcrText(textarea.value);
@@ -5874,7 +6043,7 @@ function setupOcrReviewModal() {
     }
     if (json.historyLog) state.historyLog = json.historyLog;
 
-    modal.classList.add("hidden");
+    closeModalDialog(modal);
     renderAll();
     openMemberDrawer(memberId);
     document.querySelector(`.drawer-tab[data-tab="letters"]`)?.click();
@@ -5938,7 +6107,7 @@ function openOcrReviewModal(memberId, letterId) {
   document.getElementById("ocr-review-textarea").value = (letter.paragraphs || []).join("\n\n");
   document.getElementById("ocr-modal-progress").textContent = "";
   syncOcrCloudControls();
-  document.getElementById("modal-ocr-review").classList.remove("hidden");
+  openModalDialog("modal-ocr-review");
 }
 
 /* ==========================================================================
@@ -5977,7 +6146,7 @@ function openSubmitCommentModal(presetMemberId = "", opts = {}) {
   if (catSelect && opts.category) catSelect.value = opts.category;
   const msgInput = document.getElementById("comment-message-input");
   if (msgInput) msgInput.value = opts.prefill || "";
-  modal.classList.remove("hidden");
+  openModalDialog(modal);
 }
 
 function setupCommentsModals() {
@@ -5996,8 +6165,8 @@ function setupCommentsModals() {
     openSubmitCommentModal(state.selectedMemberId || "");
   });
 
-  document.getElementById("btn-close-submit-comment")?.addEventListener("click", () => submitModal?.classList.add("hidden"));
-  document.getElementById("btn-cancel-submit-comment")?.addEventListener("click", () => submitModal?.classList.add("hidden"));
+  document.getElementById("btn-close-submit-comment")?.addEventListener("click", () => closeModalDialog(submitModal));
+  document.getElementById("btn-cancel-submit-comment")?.addEventListener("click", () => closeModalDialog(submitModal));
 
   const formComment = document.getElementById("form-submit-comment");
   formComment?.addEventListener("submit", async (e) => {
@@ -6018,7 +6187,7 @@ function setupCommentsModals() {
     if (json.readerComments) state.readerComments = json.readerComments;
 
     formComment.reset();
-    submitModal.classList.add("hidden");
+    closeModalDialog(submitModal);
     updateRoleUI();
     showToast("📨 Sugerencia enviada a los editores del árbol");
   });
@@ -6030,9 +6199,9 @@ function setupCommentsModals() {
     }
     closeSidebarMenu();
     renderCommentsInbox();
-    inboxModal?.classList.remove("hidden");
+    openModalDialog(inboxModal);
   });
-  document.getElementById("btn-close-comments-inbox")?.addEventListener("click", () => inboxModal?.classList.add("hidden"));
+  document.getElementById("btn-close-comments-inbox")?.addEventListener("click", () => closeModalDialog(inboxModal));
 }
 
 function renderCommentsInbox() {
@@ -6083,7 +6252,7 @@ function renderCommentsInbox() {
   container.querySelectorAll("[data-goto-member]").forEach((b) =>
     b.addEventListener("click", () => {
       const targetId = b.dataset.gotoMember;
-      inboxModal?.classList.add("hidden");
+      closeModalDialog(inboxModal);
       if (state.viewMode === "canvas") {
         flyToMember(targetId);
       } else if (state.viewMode === "focus") {
@@ -6098,7 +6267,7 @@ function renderCommentsInbox() {
 
   container.querySelectorAll("[data-goto-map]").forEach((b) =>
     b.addEventListener("click", () => {
-      inboxModal?.classList.add("hidden");
+      closeModalDialog(inboxModal);
       if (state.viewMode !== "canvas") switchViewMode("canvas");
       fitTreeToScreen(true);
     })
@@ -6312,9 +6481,13 @@ function loadLeafletAssets() {
     const link = document.createElement("link");
     link.rel = "stylesheet";
     link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+    link.integrity = "sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H";
+    link.crossOrigin = "anonymous";
     document.head.appendChild(link);
     const script = document.createElement("script");
     script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+    script.integrity = "sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH";
+    script.crossOrigin = "anonymous";
     script.async = true;
     script.onload = () => resolve(true);
     script.onerror = () => {
@@ -6527,8 +6700,8 @@ function setupMemberModal() {
     appendSiblingRow("", currentId);
   });
 
-  document.getElementById("btn-close-member-modal")?.addEventListener("click", () => modal.classList.add("hidden"));
-  document.getElementById("btn-cancel-member")?.addEventListener("click", () => modal.classList.add("hidden"));
+  document.getElementById("btn-close-member-modal")?.addEventListener("click", () => closeModalDialog(modal));
+  document.getElementById("btn-cancel-member")?.addEventListener("click", () => closeModalDialog(modal));
 
   form?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -6741,7 +6914,7 @@ function setupMemberModal() {
       await saveNodePositions();
     }
 
-    modal.classList.add("hidden");
+    closeModalDialog(modal);
     form.reset();
     renderAll();
     flyToMember(memberPayload.id);
@@ -6946,8 +7119,8 @@ function openMemberModal(opts = {}) {
   p2Select.innerHTML = optionsHTML;
   c1Select.innerHTML = childOptionsHTML;
   c2Select.innerHTML = childOptionsHTML;
-  if (partnershipsListEl) partnershipsListEl.innerHTML = "";
-  if (siblingsListEl) siblingsListEl.innerHTML = "";
+  if (partnershipsListEl) partnershipsListEl.replaceChildren();
+  if (siblingsListEl) siblingsListEl.replaceChildren();
 
   // Reiniciar recortador circular de retrato (Punto 5) y selectores de fecha (Punto 1)
   state.avatarCrop = { img: null, zoom: 1, offsetX: 0, offsetY: 0, dragging: false, startX: 0, startY: 0, modified: false };
@@ -7024,7 +7197,10 @@ function openMemberModal(opts = {}) {
     }
   }
 
-  modal.classList.remove("hidden");
+  openModalDialog(modal);
+  if (state.placeMap && !document.getElementById("place-map-wrap")?.classList.contains("hidden")) {
+    setTimeout(() => state.placeMap?.invalidateSize(), 80);
+  }
   if (opts.focusParents) {
     setTimeout(() => p1Select?.focus(), 60);
   }
@@ -7032,8 +7208,22 @@ function openMemberModal(opts = {}) {
 
 function showToast(msg) {
   const toast = document.getElementById("toast");
+  if (!toast) return;
   toast.textContent = msg;
   toast.classList.remove("hidden");
+  if (typeof toast.showPopover === "function") {
+    try {
+      if (toast.matches(":popover-open")) toast.hidePopover();
+      toast.showPopover();
+    } catch (_) {}
+  }
   clearTimeout(toast._timer);
-  toast._timer = setTimeout(() => toast.classList.add("hidden"), 3200);
+  toast._timer = setTimeout(() => {
+    if (typeof toast.hidePopover === "function") {
+      try {
+        if (toast.matches(":popover-open")) toast.hidePopover();
+      } catch (_) {}
+    }
+    toast.classList.add("hidden");
+  }, 3200);
 }

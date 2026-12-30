@@ -1645,7 +1645,12 @@ class FamilyTreeServerTests(unittest.TestCase):
                     me_co = get_json("/api/session/me", cookie_hdr=co_ck)
                     me_owner = get_json("/api/session/me", cookie_hdr=owner_ck)
                     self.assertEqual(me_co["theme"], {"mode": "custom", "customColor": "#1a2b3c"})
-                    self.assertEqual(me_owner["theme"], {"mode": "light", "customColor": "#f4efe6"})
+                    self.assertEqual(me_owner["theme"], {"mode": "system", "customColor": "#f4efe6"})
+
+                    post_json("/api/session/theme", {"mode": "dark"}, cookie_hdr=owner_ck)
+                    self.assertEqual(get_json("/api/session/me", cookie_hdr=owner_ck)["theme"]["mode"], "dark")
+                    post_json("/api/session/theme", {"mode": "system"}, cookie_hdr=owner_ck)
+                    self.assertEqual(get_json("/api/session/me", cookie_hdr=owner_ck)["theme"]["mode"], "system")
 
                     with self.assertRaises(urllib.error.HTTPError) as ctx_bad_color:
                         post_json(
@@ -2709,6 +2714,46 @@ class FamilyTreeServerTests(unittest.TestCase):
                             res_fb = server.transcribe_audio_via_gemini(b"OggS", "audio/ogg", None, ext=".ogg")
                             self.assertTrue(res_fb["ok"])
                             self.assertEqual(res_fb["text"], "Texto local")
+                finally:
+                    httpd.shutdown()
+
+    def test_modern_web_security_headers_and_logout_clear_site_data(self):
+        """Verifica cabeceras de seguridad Modern Web Guidance en GET / y Clear-Site-Data en logout."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            state_file = tmp_path / "familia_estado.json"
+            uploads_dir = tmp_path / "uploads"
+            uploads_dir.mkdir(parents=True, exist_ok=True)
+            with open(state_file, "w", encoding="utf-8") as f:
+                json.dump(self.base_data, f, ensure_ascii=False)
+
+            with mock.patch.object(server, "STATE_FILE", state_file), mock.patch.object(
+                server, "UPLOADS_DIR", uploads_dir
+            ):
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.FamilyTreeHandler)
+                port = httpd.server_address[1]
+                t = threading.Thread(target=httpd.serve_forever, daemon=True)
+                t.start()
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as resp:
+                        hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                    self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
+                    self.assertEqual(hdrs.get("x-frame-options"), "DENY")
+                    self.assertEqual(hdrs.get("cross-origin-opener-policy"), "same-origin-allow-popups")
+                    self.assertIn("microphone=(self)", hdrs.get("permissions-policy", ""))
+                    self.assertIn("frame-ancestors 'none'", hdrs.get("content-security-policy", ""))
+                    self.assertIn("object-src 'none'", hdrs.get("content-security-policy", ""))
+                    self.assertIn("script-src 'self'", hdrs.get("content-security-policy-report-only", ""))
+
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/session/logout",
+                        data=b"{}",
+                        method="POST",
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as logout_resp:
+                        lhdrs = {k.lower(): v for k, v in logout_resp.headers.items()}
+                    self.assertEqual(lhdrs.get("clear-site-data"), '"cookies", "storage"')
                 finally:
                     httpd.shutdown()
                     httpd.server_close()

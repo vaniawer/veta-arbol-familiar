@@ -866,7 +866,7 @@ def save_user_prefs(prefs):
 
 def get_user_theme(user_email):
     clean = str(user_email or "").strip().lower()
-    default_theme = {"mode": "light", "customColor": "#f4efe6"}
+    default_theme = {"mode": "system", "customColor": "#f4efe6"}
     if not clean:
         return default_theme
     prefs = load_user_prefs()
@@ -876,15 +876,15 @@ def get_user_theme(user_email):
     t = user_entry.get("theme")
     if not isinstance(t, dict):
         return default_theme
-    mode = t.get("mode") if t.get("mode") in ("light", "dark", "custom") else "light"
+    mode = t.get("mode") if t.get("mode") in ("system", "light", "dark", "custom") else "system"
     color = t.get("customColor") if re.match(r"^#[0-9a-fA-F]{6}$", str(t.get("customColor") or "")) else "#f4efe6"
     return {"mode": mode, "customColor": color.lower()}
 
 
 def set_user_theme(user_email, mode, custom_color="#f4efe6"):
     clean = str(user_email or "").strip().lower()
-    if mode not in ("light", "dark", "custom"):
-        raise BadJsonBodyError("Modo de tema inválido. Usá light, dark o custom.")
+    if mode not in ("system", "light", "dark", "custom"):
+        raise BadJsonBodyError("Modo de tema inválido. Usá system, light, dark o custom.")
     color = str(custom_color or "#f4efe6").strip().lower()
     if not re.match(r"^#[0-9a-f]{6}$", color):
         raise BadJsonBodyError("Color personalizado inválido. Usá formato hexadecimal #RRGGBB.")
@@ -2559,6 +2559,27 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+        self.send_header("Permissions-Policy", "camera=(), geolocation=(), microphone=(self)")
+        self.send_header(
+            "Content-Security-Policy",
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+        )
+        self.send_header(
+            "Content-Security-Policy-Report-Only",
+            (
+                "default-src 'self'; "
+                "script-src 'self' https://accounts.google.com https://unpkg.com https://cdn.jsdelivr.net 'wasm-unsafe-eval' blob:; "
+                "worker-src 'self' blob: https://cdn.jsdelivr.net; "
+                "style-src 'self' 'unsafe-inline' https://accounts.google.com https://unpkg.com; "
+                "img-src 'self' data: blob: https://*.openstreetmap.org https://unpkg.com https://*.googleusercontent.com; "
+                "media-src 'self' data: blob:; "
+                "connect-src 'self' https://accounts.google.com https://unpkg.com https://cdn.jsdelivr.net https://tessdata.projectnaptha.com; "
+                "frame-src https://accounts.google.com https://www.youtube-nocookie.com https://www.youtube.com https://drive.google.com; "
+                "font-src 'self' data:; "
+                "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+            ),
+        )
         super().end_headers()
 
     def list_directory(self, path):
@@ -3190,9 +3211,12 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
             if parsed.path in ("/api/family/auth-code", "/api/session/code"):
                 return self._handle_post_auth_code()
             if parsed.path == "/api/session/logout":
+                # shortcut: omite "cache" en Clear-Site-Data para no borrar el shell offline PWA en conexiones lentas; agregar si se cachearan datos privados.
+                logout_headers = list(self._session_cookie_headers("", max_age=0))
+                logout_headers.append(("Clear-Site-Data", '"cookies", "storage"'))
                 return self._send_json(
                     {"ok": True},
-                    extra_headers=self._session_cookie_headers("", max_age=0),
+                    extra_headers=logout_headers,
                 )
 
             user_email = self._require_session()
@@ -3205,7 +3229,7 @@ class FamilyTreeHandler(SimpleHTTPRequestHandler):
                 body = self._read_body_json()
                 saved = set_user_theme(
                     user_email,
-                    body.get("mode") or "light",
+                    body.get("mode") or "system",
                     body.get("customColor") or "#f4efe6",
                 )
                 return self._send_json({"ok": True, "theme": saved})

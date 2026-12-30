@@ -2,7 +2,8 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
   <meta name="theme-color" content="#7C4D33" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -10,19 +11,19 @@
   <title>🌳 Árbol Familiar</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%237C4D33'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='38'%3E%F0%9F%8C%B3%3C/text%3E%3C/svg%3E" />
   <link rel="manifest" href="./manifest.json" />
-  <link rel="stylesheet" href="./styles.css?v=24" />
+  <link rel="stylesheet" href="./styles.css?v=26" />
 </head>
 <body>
   <!-- ========================================================================
        PANTALLA DE INICIO DE SESIÓN UNIFICADA (GOOGLE O CÓDIGO / PIN FAMILIAR)
        ======================================================================== -->
-  <div id="auth-modal" class="auth-overlay">
+  <div id="auth-modal" class="auth-overlay" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
     <div class="auth-card">
       <div class="auth-header-compact">
-        <div class="auth-crest">🌳</div>
+        <div class="auth-crest" aria-hidden="true">🌳</div>
         <div>
           <span class="auth-pill">Acceso Familiar Privado</span>
-          <h1>Árbol Familiar</h1>
+          <h1 id="auth-modal-title">Árbol Familiar</h1>
         </div>
       </div>
 
@@ -45,8 +46,8 @@
           <label class="auth-label" for="auth-email-select">Cuenta de Google (modo prueba):</label>
           <select id="auth-email-select" class="auth-select"></select>
 
-          <button id="btn-google-login" class="btn-google">
-            <svg class="google-icon" viewBox="0 0 24 24" width="18" height="18">
+          <button id="btn-google-login" type="button" class="btn-google">
+            <svg class="google-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
               <path fill="#EA4335" d="M12 5c1.6 0 3 .6 4.1 1.7l3.1-3.1C17.3 1.8 14.8 1 12 1 7.4 1 3.5 3.6 1.6 7.4l3.7 2.8C6.2 7.2 8.9 5 12 5z"/>
               <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.6l3.7 2.9c2.2-2 3.7-5 3.7-8.7z"/>
               <path fill="#FBBC05" d="M5.3 14.8c-.2-.8-.4-1.6-.4-2.5s.2-1.7.4-2.5L1.6 7C.6 9 0 11.2 0 13.5s.6 4.5 1.6 6.5l3.7-2.9z"/>
@@ -66,20 +67,20 @@
         </div>
       </div>
 
-      <div id="auth-panel-code" class="auth-options hidden space-y-2.5">
+      <form id="auth-panel-code" class="auth-options hidden space-y-2.5" novalidate>
         <div>
           <label class="auth-label" for="auth-code-name">Tu nombre y apellido:</label>
-          <input type="text" id="auth-code-name" class="auth-select mb-0" placeholder="Ej: Tía Marta" />
+          <input type="text" id="auth-code-name" name="guest_name" class="auth-select mb-0" placeholder="Ej: Tía Marta" autocomplete="name" enterkeyhint="next" />
         </div>
         <div>
           <label class="auth-label" for="auth-code-pin">Código de Invitación o PIN familiar:</label>
-          <input type="text" id="auth-code-pin" class="auth-select mb-0 uppercase" placeholder="Ej: FAMILIA-2026" />
+          <input type="text" id="auth-code-pin" name="access_code" class="auth-select mb-0 uppercase" placeholder="Ej: FAMILIA-2026" autocomplete="one-time-code" autocorrect="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" required />
         </div>
-        <button id="btn-code-login" type="button" class="btn-primary w-full py-2.5 text-sm">
+        <button id="btn-code-login" type="submit" class="btn-primary w-full py-2.5 text-sm">
           🔓 Entrar con Código Familiar
         </button>
-        <div id="auth-code-error" class="auth-error hidden"></div>
-      </div>
+        <div id="auth-code-error" class="auth-error hidden" role="alert"></div>
+      </form>
 
       <div class="auth-footer-badges">
         <span>👑 Co-editores</span>
@@ -106,31 +107,35 @@
     </div>
 
     <!-- Buscador siempre visible y accesible en celular -->
-    <div class="search-box">
-      <span class="search-icon">🔍</span>
+    <search class="search-box">
+      <span class="search-icon" aria-hidden="true">🔍</span>
       <input
-        type="text"
+        type="search"
         id="search-input"
         placeholder="Buscar familiar..."
+        aria-label="Buscar familiar"
         autocomplete="off"
+        autocorrect="off"
+        autocapitalize="none"
+        spellcheck="false"
       />
-      <button id="btn-clear-search" class="search-clear-btn hidden" aria-label="Limpiar búsqueda">✕</button>
+      <button id="btn-clear-search" type="button" class="search-clear-btn hidden" aria-label="Limpiar búsqueda">✕</button>
       <div id="search-results" class="search-dropdown hidden"></div>
-    </div>
+    </search>
 
     <!-- Acciones rápidas por íconos a la derecha (escritorio) + botón Vistas (móvil - Punto 19) -->
     <div class="topbar-right">
       <div class="view-toggle desktop-only-control" role="group" aria-label="Cambiar vista">
-        <button id="btn-view-focus" class="view-btn" title="Modo Móvil: Foco en Familiar">🎯</button>
-        <button id="btn-view-canvas" class="view-btn active" title="Vista Lienzo Interactivo">🗺️</button>
-        <button id="btn-view-list" class="view-btn" title="Vista Lista por Generación">📱</button>
+        <button id="btn-view-focus" type="button" class="view-btn" aria-label="Foco en Familiar" title="Modo Móvil: Foco en Familiar">🎯</button>
+        <button id="btn-view-canvas" type="button" class="view-btn active" aria-label="Vista Lienzo Interactivo" title="Vista Lienzo Interactivo">🗺️</button>
+        <button id="btn-view-list" type="button" class="view-btn" aria-label="Vista Lista por Generación" title="Vista Lista por Generación">📱</button>
       </div>
 
-      <button id="btn-quick-comment" class="icon-btn desktop-only-control" title="Dejar sugerencia o corrección">💬</button>
+      <button id="btn-quick-comment" type="button" class="icon-btn desktop-only-control" aria-label="Dejar sugerencia o corrección" title="Dejar sugerencia o corrección">💬</button>
 
       <div id="editor-quick-icons" class="editor-quick-icons desktop-only-control">
-        <button id="btn-quick-add-member" class="icon-btn primary-icon-btn" title="Agregar nuevo familiar">👤+</button>
-        <button id="btn-quick-upload" class="icon-btn secondary-icon-btn" title="Subir foto, carta, audio o video">📤</button>
+        <button id="btn-quick-add-member" type="button" class="icon-btn primary-icon-btn" aria-label="Agregar nuevo familiar" title="Agregar nuevo familiar">👤+</button>
+        <button id="btn-quick-upload" type="button" class="icon-btn secondary-icon-btn" aria-label="Subir foto, carta, audio o video" title="Subir foto, carta, audio o video">📤</button>
       </div>
 
       <!-- Punto 19: Botón compacto exclusivo para abrir el segundo menú lateral de Vistas -->
@@ -247,11 +252,12 @@
         </div>
       </div>
 
-      <!-- Punto 32: Tema privado del lienzo por usuario -->
+      <!-- Punto 32: Tema privado de pantalla por usuario -->
       <div class="sidebar-section">
-        <div class="sidebar-section-label">🎨 Tema del Lienzo (Solo tu vista)</div>
+        <div class="sidebar-section-label">🎨 Tema visual (Solo tu vista)</div>
         <div class="theme-btn-group">
-          <button type="button" class="theme-choice-btn active" data-canvas-theme-btn="light">☀️ Claro</button>
+          <button type="button" class="theme-choice-btn active" data-canvas-theme-btn="system" title="Seguir tema del sistema">🖥️ Auto</button>
+          <button type="button" class="theme-choice-btn" data-canvas-theme-btn="light">☀️ Claro</button>
           <button type="button" class="theme-choice-btn" data-canvas-theme-btn="dark">🌙 Oscuro</button>
           <button type="button" class="theme-choice-btn" data-canvas-theme-btn="custom">🎨 Color</button>
         </div>
@@ -385,15 +391,15 @@
     <!-- Controles Flotantes Inferiores Compactos -->
     <div class="canvas-hud-bottom">
       <div class="zoom-controls">
-        <button id="btn-toggle-touch-mode" class="mode-pill-btn active-pan" title="Alternar entre deslizar el lienzo (✋) o mover tarjetas (✥)">
+        <button id="btn-toggle-touch-mode" type="button" class="mode-pill-btn active-pan" aria-label="Alternar modo entre deslizar el lienzo o mover tarjetas" title="Alternar entre deslizar el lienzo (✋) o mover tarjetas (✥)">
           <span id="touch-mode-icon">✋</span>
           <span id="touch-mode-text">Lienzo</span>
         </button>
         <div class="hud-divider"></div>
-        <button id="btn-zoom-out" title="Alejar">−</button>
+        <button id="btn-zoom-out" type="button" aria-label="Alejar árbol" title="Alejar">−</button>
         <span id="zoom-level-label">100%</span>
-        <button id="btn-zoom-in" title="Acercar">+</button>
-        <button id="btn-zoom-fit" title="Encuadrar todo el árbol">⟲</button>
+        <button id="btn-zoom-in" type="button" aria-label="Acercar árbol" title="Acercar">+</button>
+        <button id="btn-zoom-fit" type="button" aria-label="Encuadrar todo el árbol" title="Encuadrar todo el árbol">⟲</button>
       </div>
     </div>
 
@@ -444,7 +450,7 @@
         </div>
       </div>
       <div class="drawer-header-btns">
-        <button id="btn-drawer-suggest-comment" class="icon-btn" title="Dejar sugerencia sobre este familiar">💬</button>
+        <button id="btn-drawer-suggest-comment" type="button" class="icon-btn" aria-label="Dejar sugerencia sobre este familiar" title="Dejar sugerencia sobre este familiar">💬</button>
         <button id="btn-close-drawer" class="icon-btn" aria-label="Cerrar panel">✕</button>
       </div>
     </div>
@@ -541,11 +547,11 @@
   <!-- ========================================================================
        MODAL 1: GESTIÓN DE USUARIOS Y CO-EDITORES (RESPONSIVO CON ÍCONOS)
        ======================================================================== -->
-  <div id="modal-permissions" class="modal-backdrop hidden">
+  <dialog id="modal-permissions" class="modal-dialog" closedby="any" aria-labelledby="modal-permissions-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>🔐 Gestión de Usuarios y Co-editores</h3>
-        <button id="btn-close-permissions-modal" class="icon-btn">✕</button>
+        <h3 id="modal-permissions-title">🔐 Gestión de Usuarios y Co-editores</h3>
+        <button id="btn-close-permissions-modal" type="button" class="icon-btn" aria-label="Cerrar gestión de usuarios">✕</button>
       </div>
 
       <div class="perm-section">
@@ -572,16 +578,16 @@
         <div id="coeditors-list" class="perm-list"></div>
 
         <form id="form-add-coeditor" class="perm-add-row" novalidate>
-          <input type="email" id="input-new-coeditor" placeholder="Agregar co-editor@gmail.com" data-label="Correo de co-editor" required />
-          <button type="submit" class="icon-btn primary-icon-btn" title="Añadir Co-editor">➕</button>
+          <input type="email" id="input-new-coeditor" placeholder="Agregar co-editor@gmail.com" data-label="Correo de co-editor" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" required />
+          <button type="submit" class="icon-btn primary-icon-btn" aria-label="Añadir Co-editor" title="Añadir Co-editor">➕</button>
         </form>
 
         <h4 class="perm-subtitle">👁️ Lectores (Solo lectura del lienzo)</h4>
         <div id="viewers-list" class="perm-list"></div>
 
         <form id="form-add-viewer" class="perm-add-row" novalidate>
-          <input type="email" id="input-new-viewer" placeholder="Agregar lector@gmail.com" data-label="Correo de lector" required />
-          <button type="submit" class="icon-btn secondary-icon-btn" title="Añadir Lector">➕</button>
+          <input type="email" id="input-new-viewer" placeholder="Agregar lector@gmail.com" data-label="Correo de lector" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" required />
+          <button type="submit" class="icon-btn secondary-icon-btn" aria-label="Añadir Lector" title="Añadir Lector">➕</button>
         </form>
 
         <!-- Códigos de Invitación para parientes sin cuenta de Google (Punto 8) -->
@@ -608,16 +614,16 @@
         </p>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- ========================================================================
        MODAL 2: SUBIDA DIRECTA AL GOOGLE DRIVE DEL PROPIETARIO + SWITCH YOUTUBE
        ======================================================================== -->
-  <div id="modal-upload" class="modal-backdrop hidden">
+  <dialog id="modal-upload" class="modal-dialog" closedby="any" aria-labelledby="modal-upload-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>📤 Subir Material al Drive</h3>
-        <button id="btn-close-upload-modal" class="icon-btn">✕</button>
+        <h3 id="modal-upload-title">📤 Subir Material al Drive</h3>
+        <button id="btn-close-upload-modal" type="button" class="icon-btn" aria-label="Cerrar subida de material">✕</button>
       </div>
 
       <div class="drive-optimization-banner">
@@ -841,16 +847,16 @@
         </div>
       </form>
     </div>
-  </div>
+  </dialog>
 
   <!-- ========================================================================
        MODAL 3: AGREGAR O EDITAR FAMILIAR (CON SUBNIVELES HACIA AMBOS LADOS)
        ======================================================================== -->
-  <div id="modal-member" class="modal-backdrop hidden">
+  <dialog id="modal-member" class="modal-dialog" closedby="any" aria-labelledby="modal-member-title">
     <div class="modal-card">
       <div class="modal-header">
         <h3 id="modal-member-title">👤 Agregar Familiar</h3>
-        <button id="btn-close-member-modal" class="icon-btn">✕</button>
+        <button id="btn-close-member-modal" type="button" class="icon-btn" aria-label="Cerrar formulario de familiar">✕</button>
       </div>
       <form id="form-member" class="modal-form" novalidate>
         <input type="hidden" id="member-id-input" />
@@ -1021,32 +1027,32 @@
         </div>
       </form>
     </div>
-  </div>
+  </dialog>
 
   <!-- ========================================================================
        MODAL 4: SISTEMA DE VALIDACIÓN DE DECISIONES
        ======================================================================== -->
-  <div id="modal-approvals" class="modal-backdrop hidden">
+  <dialog id="modal-approvals" class="modal-dialog" closedby="any" aria-labelledby="modal-approvals-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>⚖️ Validación de Decisiones</h3>
-        <button id="btn-close-approvals-modal" class="icon-btn">✕</button>
+        <h3 id="modal-approvals-title">⚖️ Validación de Decisiones</h3>
+        <button id="btn-close-approvals-modal" type="button" class="icon-btn" aria-label="Cerrar validaciones">✕</button>
       </div>
       <p style="font-size:12.5px;color:var(--ink-secondary);line-height:1.45;margin-bottom:12px;">
         Las solicitudes de eliminación enviadas por <strong>Co-editores</strong> requieren la decisión final del <strong>Propietario</strong>.
       </p>
       <div id="approvals-list-container" class="perm-list"></div>
     </div>
-  </div>
+  </dialog>
 
   <!-- ========================================================================
        MODAL 5: HISTORIAL DE MODIFICACIONES
        ======================================================================== -->
-  <div id="modal-history" class="modal-backdrop hidden">
+  <dialog id="modal-history" class="modal-dialog" closedby="any" aria-labelledby="modal-history-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>🕒 Historial de Modificaciones</h3>
-        <button id="btn-close-history-modal" class="icon-btn">✕</button>
+        <h3 id="modal-history-title">🕒 Historial de Modificaciones</h3>
+        <button id="btn-close-history-modal" type="button" class="icon-btn" aria-label="Cerrar historial">✕</button>
       </div>
 
       <div class="history-pills-bar" id="history-filter-pills">
@@ -1059,16 +1065,16 @@
 
       <div id="history-list-container" class="perm-list"></div>
     </div>
-  </div>
+  </dialog>
 
   <!-- ========================================================================
        MODAL 6: REVISIÓN, CORRECCIÓN Y APROBACIÓN OCR DE CARTAS
        ======================================================================== -->
-  <div id="modal-ocr-review" class="modal-backdrop hidden">
+  <dialog id="modal-ocr-review" class="modal-dialog" closedby="any" aria-labelledby="modal-ocr-review-title">
     <div class="modal-card max-w-2xl">
       <div class="modal-header">
-        <h3>📝 Revisión y Transcripción de Recuerdo</h3>
-        <button id="btn-close-ocr-review" class="icon-btn">✕</button>
+        <h3 id="modal-ocr-review-title">📝 Revisión y Transcripción de Recuerdo</h3>
+        <button id="btn-close-ocr-review" type="button" class="icon-btn" aria-label="Cerrar revisión de recuerdo">✕</button>
       </div>
 
       <div class="space-y-3">
@@ -1116,16 +1122,16 @@
         </div>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- ========================================================================
        MODAL 7: DEJAR COMENTARIO / SUGERENCIA DE LECTOR (PUNTO 6)
        ======================================================================== -->
-  <div id="modal-submit-comment" class="modal-backdrop hidden">
+  <dialog id="modal-submit-comment" class="modal-dialog" closedby="any" aria-labelledby="modal-submit-comment-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>💬 Sugerencia o Corrección Familiar</h3>
-        <button id="btn-close-submit-comment" class="icon-btn">✕</button>
+        <h3 id="modal-submit-comment-title">💬 Sugerencia o Corrección Familiar</h3>
+        <button id="btn-close-submit-comment" type="button" class="icon-btn" aria-label="Cerrar formulario de sugerencia">✕</button>
       </div>
       <form id="form-submit-comment" class="modal-form space-y-2" novalidate>
         <label>
@@ -1161,28 +1167,28 @@
         </div>
       </form>
     </div>
-  </div>
+  </dialog>
 
   <!-- ========================================================================
        MODAL 8: BANDEJA DE SUGERENCIAS DE LECTORES (SOLO EDITORES/CO-EDITORES)
        ======================================================================== -->
-  <div id="modal-comments-inbox" class="modal-backdrop hidden">
+  <dialog id="modal-comments-inbox" class="modal-dialog" closedby="any" aria-labelledby="modal-comments-inbox-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>📬 Sugerencias de Lectores</h3>
-        <button id="btn-close-comments-inbox" class="icon-btn">✕</button>
+        <h3 id="modal-comments-inbox-title">📬 Sugerencias de Lectores</h3>
+        <button id="btn-close-comments-inbox" type="button" class="icon-btn" aria-label="Cerrar bandeja de sugerencias">✕</button>
       </div>
       <p class="text-xs text-stone-600 mb-3">
         Aportes y correcciones enviados por familiares en modo Lectura.
       </p>
       <div id="comments-inbox-list" class="perm-list"></div>
     </div>
-  </div>
+  </dialog>
 
   <!-- ========================================================================
        MODAL 9: VISOR DE FOTOGRAFÍA EN TAMAÑO COMPLETO CON ZOOM (PUNTO 9)
        ======================================================================== -->
-  <div id="modal-photo-lightbox" class="modal-backdrop hidden">
+  <dialog id="modal-photo-lightbox" class="modal-dialog" closedby="any" aria-labelledby="lightbox-photo-title">
     <div class="modal-card photo-lightbox-card">
       <div class="modal-header">
         <div class="min-w-0">
@@ -1190,10 +1196,10 @@
           <div id="lightbox-photo-meta" class="text-[11px] text-stone-500"></div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
-          <button type="button" id="btn-lightbox-zoom-out" class="icon-btn" title="Alejar">−</button>
-          <button type="button" id="btn-lightbox-zoom-reset" class="btn-ghost text-xs py-1 px-2" title="Restablecer zoom">100%</button>
-          <button type="button" id="btn-lightbox-zoom-in" class="icon-btn" title="Acercar">+</button>
-          <button type="button" id="btn-close-photo-lightbox" class="icon-btn" title="Cerrar">✕</button>
+          <button type="button" id="btn-lightbox-zoom-out" class="icon-btn" aria-label="Alejar fotografía" title="Alejar">−</button>
+          <button type="button" id="btn-lightbox-zoom-reset" class="btn-ghost text-xs py-1 px-2" aria-label="Restablecer zoom al 100%" title="Restablecer zoom">100%</button>
+          <button type="button" id="btn-lightbox-zoom-in" class="icon-btn" aria-label="Acercar fotografía" title="Acercar">+</button>
+          <button type="button" id="btn-close-photo-lightbox" class="icon-btn" aria-label="Cerrar visor de fotografía" title="Cerrar">✕</button>
         </div>
       </div>
 
@@ -1245,16 +1251,16 @@
         </div>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- ========================================================================
        MODAL 10: CREAR NUEVO ÁRBOL FAMILIAR (PUNTO 20)
        ======================================================================== -->
-  <div id="modal-new-tree" class="modal-backdrop hidden">
+  <dialog id="modal-new-tree" class="modal-dialog" closedby="any" aria-labelledby="modal-new-tree-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>🌳 Crear Nuevo Árbol Familiar</h3>
-        <button id="btn-close-new-tree" class="icon-btn">✕</button>
+        <h3 id="modal-new-tree-title">🌳 Crear Nuevo Árbol Familiar</h3>
+        <button id="btn-close-new-tree" type="button" class="icon-btn" aria-label="Cerrar creación de árbol">✕</button>
       </div>
       <div id="new-tree-guard-banner" class="hidden space-y-2 mb-2.5 bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-stone-800"></div>
       <form id="form-new-tree" class="modal-form space-y-2" novalidate>
@@ -1285,16 +1291,16 @@
         </div>
       </form>
     </div>
-  </div>
+  </dialog>
 
   <!-- ========================================================================
        MODAL 11: VINCULAR PARIENTE CON OTRO ÁRBOL FAMILIAR (PUNTO 20)
        ======================================================================== -->
-  <div id="modal-link-tree" class="modal-backdrop hidden">
+  <dialog id="modal-link-tree" class="modal-dialog" closedby="any" aria-labelledby="modal-link-tree-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>🔗 Vincular a Otro Árbol Familiar</h3>
-        <button id="btn-close-link-tree" class="icon-btn">✕</button>
+        <h3 id="modal-link-tree-title">🔗 Vincular a Otro Árbol Familiar</h3>
+        <button id="btn-close-link-tree" type="button" class="icon-btn" aria-label="Cerrar vínculo de árbol">✕</button>
       </div>
       <form id="form-link-tree" class="modal-form space-y-2" novalidate>
         <input type="hidden" id="link-tree-member-id" />
@@ -1313,14 +1319,34 @@
         </div>
       </form>
     </div>
-  </div>
+  </dialog>
+
+  <!-- DIÁLOGO REUTILIZABLE DE CONFIRMACIÓN Y ENTRADA (REEMPLAZO DE window.confirm / window.prompt) -->
+  <dialog id="modal-confirm-prompt" class="modal-dialog" closedby="closerequest" aria-labelledby="confirm-prompt-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="confirm-prompt-title">Confirmar acción</h3>
+      </div>
+      <form id="form-confirm-prompt" method="dialog" class="modal-form space-y-2.5">
+        <p id="confirm-prompt-msg" class="text-xs text-stone-700 leading-relaxed" style="white-space:pre-line;"></p>
+        <div id="confirm-prompt-input-wrap" class="hidden">
+          <label for="confirm-prompt-input" id="confirm-prompt-label">Detalle:</label>
+          <input type="text" id="confirm-prompt-input" autocomplete="off" />
+        </div>
+        <div class="modal-actions">
+          <button type="submit" value="cancel" id="btn-confirm-prompt-cancel" class="btn-ghost" formnovalidate>Cancelar</button>
+          <button type="submit" value="confirm" id="btn-confirm-prompt-ok" class="btn-primary">Confirmar</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
 
   <!-- COLA DE CARGA EN SEGUNDO PLANO -->
   <div id="upload-queue-widget" class="upload-queue-widget hidden" aria-live="polite"></div>
 
-  <!-- TOAST DE NOTIFICACIÓN -->
-  <div id="toast" class="toast hidden"></div>
+  <!-- TOAST DE NOTIFICACIÓN (TOP-LAYER VIA POPOVER MANUAL) -->
+  <div id="toast" class="toast hidden" popover="manual" role="status" aria-live="polite"></div>
 
-  <script src="./app.js?v=24"></script>
+  <script defer src="./app.js?v=26"></script>
 </body>
 </html>

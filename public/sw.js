@@ -1,9 +1,9 @@
-const CACHE_NAME = "arbol-familiar-v24";
+const CACHE_NAME = "arbol-familiar-v26";
 const ASSETS = [
   "/",
   "/index.html",
-  "/styles.css?v=24",
-  "/app.js?v=24",
+  "/styles.css?v=26",
+  "/app.js?v=26",
   "/manifest.json"
 ];
 
@@ -30,6 +30,25 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   // Nunca almacenar respuestas de API privada ni archivos subidos en caché compartida
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/uploads/")) return;
+
+  const isNavigation = event.request.mode === "navigate" || url.pathname === "/" || url.pathname.endsWith(".html");
+  const isVersionedStatic = !isNavigation && url.search.includes("v=");
+
+  if (isVersionedStatic) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request).then((response) => {
+          if (response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return response;
+        });
+      })
+    );
+    return;
+  }
 
   event.respondWith(
     fetch(event.request)

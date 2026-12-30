@@ -501,3 +501,44 @@ Este documento reúne las mejoras, correcciones y definiciones de diseño pendie
 - **Descripción:** Renombrar "Cartas / Voz" a **"Recuerdos"**, permitir subir o grabar con micrófono audios de hasta **10 minutos** (validados en navegador y servidor) para transcribirlos a texto editable con Gemini (con solicitud de aprobación para co-editores sin clave), más soporte interno oculto de fallback offline (`LOCAL_STT_FALLBACK=1`) en servidor.
 - **Archivos involucrados:**
   - `server.py` (`transcribe_audio_via_gemini()`, `probe_audio_duration()`, `_transcribe_audio_local_fallback()`, `extract_document_text()`, `_post_upload()`, `_post_request_cloud_ocr()`, `_handle_post_resolve_approval()`), `public/index.html`, `public/app.js`, `public/sw.js` (`v24`), `test_server.py`
+
+---
+
+## Implementación Guía de Web Moderna
+
+Modernización quirúrgica en **2 fases** siguiendo las directivas de **Google Modern Web Guidance** filtradas bajo criterio **Ponytail (`full`)** (cero dependencias externas nuevas, cero paso de build y arquitectura vanilla preservada), con verificación real en navegador mediante **Playwright** y pruebas unitarias (`23/23` OK).
+
+### Fase 1 — Accesibilidad, Modo Oscuro Nativo, Formularios, Rendimiento y Limpieza Estática
+- **Estado:** `[x] Arreglado/Incorporado` (verificado con `legacy-scan`, `unittest` y Playwright)
+- **Zoom táctil desbloqueado y semántica accesible (`public/index.html`, `public/styles.css`):**
+  - Se eliminaron `maximum-scale=1.0, user-scalable=no` de `<meta name="viewport">` para permitir hacer zoom en cartas, recuerdos y formularios (WCAG 1.4.4), conservando `touch-action: none` exclusivamente sobre `.canvas-viewport`.
+  - Se envolvió el buscador en `<search>`, se añadieron `aria-label` explícitos a todos los botones de solo ícono (`✕`, `−`, `+`, `⟲`, vistas y acciones rápidas) y `aria-hidden="true"` a los SVGs decorativos.
+  - Se agregaron estilos globales de `:focus-visible`, validación no intrusiva `:user-invalid`, `@media (prefers-reduced-motion: reduce)` y áreas táctiles mínimas de `44×44px` en `@media (pointer: coarse)` manteniendo la barra superior en una sola fila en móvil (`375×812`).
+- **Modo oscuro real de toda la interfaz (`public/index.html`, `public/styles.css`, `public/app.js`, `server.py`, `test_server.py`):**
+  - Se declaró `<meta name="color-scheme" content="light dark" />` y `:root { color-scheme: light dark; accent-color: var(--accent-warm); }` con tokens `light-dark()` y fallback `@media (prefers-color-scheme: dark)` + sincronización por `:has(> head > meta[name="color-scheme"]...)` y `[data-color-scheme]`.
+  - Se añadió el modo `"system"` (**Auto**) como valor por defecto en backend y frontend (`get_user_theme()`, `set_user_theme()`, `applyCanvasTheme()`), adaptando tarjetas, barra superior, cajones, modales, inputs y utilidades locales al esquema activo (conservando tinta oscura legible en las hojas vintage `.paper-sheet`).
+- **Formulario semántico de acceso por Código/PIN (`public/index.html`, `public/app.js`):**
+  - Se convirtió `#auth-panel-code` en `<form novalidate>` con `type="submit"`, `autocomplete="name"`, `autocomplete="one-time-code"`, `autocorrect="off"`, `spellcheck="false"` y `enterkeyhint`, permitiendo ingresar directamente pulsando `Enter`.
+- **Rendimiento CSS/Medios, Service Worker y resolución de `legacy-scan` (`public/styles.css`, `public/app.js`, `public/sw.js`):**
+  - Se agregó `defer` al script principal (`app.js`), `content-visibility: auto` emparejado con `contain-intrinsic-size` en listas fuera del pliegue (`.list-gen-group`, `.photo-card`, `.video-card`, `.paper-sheet`, `.perm-item`), `loading="lazy" decoding="async"` en imágenes dinámicas y `preload="none"` en videos de vista previa.
+  - Se optimizó `public/sw.js` con estrategia `NetworkFirst` para navegaciones HTML y `CacheFirst` para estáticos versionados (`?v=`), excluyendo `/api/` y `/uploads/`.
+  - Se resolvieron los 8 hallazgos válidos de `legacy-scan`: 7 vaciados `.innerHTML = ""` migrados a `.replaceChildren()` y 1 ordenamiento inmutable migrado a `.toSorted()` (descartando como falso positivo el campo `#input-user-gemini-key` por tratarse de una API key externa opcional).
+
+### Fase 2 — Overlays Nativos (`<dialog>`), Fin de `confirm`/`prompt`, Top-Layer `#toast`, SRI y Seguridad HTTP
+- **Estado:** `[x] Arreglado/Incorporado` (verificado con `unittest` y Playwright)
+- **Migración de los 11 modales a `<dialog>` nativo (`public/index.html`, `public/styles.css`, `public/app.js`):**
+  - Se convirtieron los 11 overlays `.modal-backdrop` (`#modal-permissions`, `#modal-upload`, `#modal-member`, `#modal-approvals`, `#modal-history`, `#modal-ocr-review`, `#modal-submit-comment`, `#modal-comments-inbox`, `#modal-photo-lightbox`, `#modal-new-tree`, `#modal-link-tree`) a `<dialog class="modal-dialog" closedby="any" aria-labelledby="...">` gestionados con `.showModal()` / `.close()`, contención de scroll en `dialog:modal` y `dialog::backdrop`, cierre con `Esc` y retorno automático de foco al invocador, limpieza de grabación de audio al evento `close` de `#modal-upload`, y fallback de coordenadas `pointerdown`/`pointerup` para navegadores sin `closedby` (Safari).
+  - Se mantuvo `#auth-modal` como overlay accesible (`role="dialog" aria-modal="true"` + cierre con `Esc` cuando ya hay sesión activa) para no interferir con los elementos inyectados por Google Identity Services en `document.body`.
+- **Reemplazo total de los 7 `window.confirm()` / `window.prompt()` (`public/index.html`, `public/app.js`):**
+  - Se incorporó un único `<dialog id="modal-confirm-prompt">` reutilizable (`askConfirmDialog()` y `askPromptDialog()` con `<form method="dialog">`, `formnovalidate` en Cancelar, foco en la acción segura en confirmaciones destructivas y limpieza de `returnValue`), apilable en el top-layer sobre otros `<dialog>` abiertos.
+- **Notificaciones `#toast` en Top Layer (`public/index.html`, `public/styles.css`, `public/app.js`):**
+  - Se promovió `#toast` con `popover="manual"` (`role="status" aria-live="polite"`) y re-promoción en `showToast()` para permanecer visible por encima de cualquier `<dialog>` abierto.
+- **Seguridad Web: SRI verificada y cabeceras HTTP modernas (`public/app.js`, `server.py`, `public/sw.js`, `test_server.py`):**
+  - Se fijó `tesseract.js@5.1.1` y se añadieron hashes reales `integrity="sha384-..."` + `crossOrigin="anonymous"` a Leaflet `1.9.4` (CSS/JS) y Tesseract `5.1.1` (sin SRI en `accounts.google.com/gsi/client` por ser un recurso dinámico no versionado).
+  - En `server.py` se agregaron `Cross-Origin-Opener-Policy: same-origin-allow-popups`, `Permissions-Policy: camera=(), geolocation=(), microphone=(self)`, `Content-Security-Policy` aplicada para `object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`, `Content-Security-Policy-Report-Only` completa (0 violaciones en pruebas Playwright), y `Clear-Site-Data: "cookies", "storage"` en `POST /api/session/logout`.
+  - Caché PWA actualizada a `arbol-familiar-v26` y nueva prueba unitaria `test_modern_web_security_headers_and_logout_clear_site_data`.
+
+### Decisiones de Alcance (Filtro Ponytail `full`)
+- **Descartado intencionalmente por sobre-ingeniería (YAGNI):** reescribir `public/app.js` en framework/Web Components o agregar bundler/Vite, reemplazar las plantillas `innerHTML` ya escapadas con `escapeHTML()` por `setHTML()` + DOMPurify, y reimplementar los cajones laterales con polyfills de Popover/Anchor Positioning o `scroll-snap` + `animation-timeline`.
+- **Archivos involucrados:**
+  - `public/index.html`, `public/styles.css`, `public/app.js`, `public/sw.js` (`v26`), `server.py`, `test_server.py`, `PENDIENTES.md`
